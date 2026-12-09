@@ -14,7 +14,7 @@ import {
   searchUsers,
   sendMessage,
   setAt,
-  setTyping,
+  setTyping as setTypingNode,
   subscribeChat,
   subscribeMessages,
   subscribeReactions,
@@ -239,21 +239,26 @@ export default function Chat({ chatId, back, push }: { chatId: string; back: () 
     const v = text.trim()
     if (kind === 'text' && !v) return
     setText('')
-    await setTyping(chat.id, user.uid, profile?.name || '', false).catch(() => {})
-    await sendMessage(target, {
-      sender: user.uid,
-      senderName: profile?.name || 'Я',
-      kind,
-      text: kind === 'text' ? v : extra.caption || '',
-      ...extra,
-    })
+    await setTypingNode(target.id, user.uid, profile?.name || '', false).catch(() => {})
+    try {
+      await sendMessage(target, {
+        sender: user.uid,
+        senderName: profile?.name || 'Я',
+        kind,
+        text: kind === 'text' ? v : extra.caption || '',
+        ...extra,
+      })
+    } catch (e: any) {
+      if (kind === 'text') setText(v)
+      toast('Сообщение не отправлено. Проверьте интернет.')
+    }
   }
 
   function onType(v: string) {
     setText(v)
     if (!chat || settings?.privacy?.typingOff) return
-    if (v) setTyping(chat.id, user.uid, profile?.name || '', true).catch(() => {})
-    else setTyping(chat.id, user.uid, profile?.name || '', false).catch(() => {})
+    if (v) setTypingNode(chat.id, user.uid, profile?.name || '', true).catch(() => {})
+    else setTypingNode(chat.id, user.uid, profile?.name || '', false).catch(() => {})
   }
 
   async function likeChannelMsg(m: any) {
