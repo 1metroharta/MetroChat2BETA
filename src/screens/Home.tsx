@@ -13,8 +13,9 @@ import {
 } from '../rtdb'
 import { dayShort, normalizeUsername, colorFromId } from '../lib'
 import { Avatar, Icon, Empty, Spinner, StatusDot, Sheet, Badge } from '../ui'
-import { STATUSES, MORE_SERVICES } from '../data'
+import { STATUSES, MORE_SERVICES, statusEmoji } from '../data'
 import { saveProfile } from '../rtdb'
+import { playTrack, trackById } from '../music'
 import Composer from './Composer'
 import { useToast } from '../ui'
 
@@ -159,8 +160,9 @@ export default function Home({ push }: { push: (r: any) => void }) {
 
   const visibleChats = useMemo(() => {
     let list = chats
-    if (tab === 'groups') list = chats.filter((c) => c.type === 'group' || c.type === 'channel')
-    else if (tab === 'chats') list = chats.filter((c) => c.type !== 'group' && c.type !== 'channel')
+    // Channels live with the chats, not inside "Группы".
+    if (tab === 'groups') list = chats.filter((c) => c.type === 'group')
+    else if (tab === 'chats') list = chats.filter((c) => c.type !== 'group')
     if (folder !== 'all') {
       const f = folders.find((x) => x.id === folder)
       if (f) list = list.filter((c) => (f.chats || []).includes(c.id))
@@ -169,10 +171,16 @@ export default function Home({ push }: { push: (r: any) => void }) {
   }, [chats, tab, folder, folders])
 
   async function openUser(u: any) {
-    const id = await getOrCreateDM({ ...profile, uid: user.uid }, u)
+    if (!u?.uid) return
     setComposer(false)
     setQ('')
-    push({ name: 'chat', chatId: id })
+    try {
+      const id = await getOrCreateDM({ ...profile, uid: user.uid }, u)
+      push({ name: 'chat', chatId: id })
+    } catch (e: any) {
+      const msg = String(e?.message || '')
+      toast(msg.includes('PERMISSION') ? 'База закрыта правилами. Вставьте правила из README.' : 'Не удалось открыть чат. Проверьте интернет.')
+    }
   }
 
   async function startBot(bot: any) {
@@ -204,17 +212,21 @@ export default function Home({ push }: { push: (r: any) => void }) {
     <div className="screen">
       <div className="home-header">
         <button className="me" onClick={() => push({ name: 'profile' })}>
-          <Avatar name={profile?.name} src={profile?.photoURL} size={46} online />
+          <Avatar name={profile?.name} src={profile?.photoURL} size={44} online />
           <span className="me-text">
             <span className="me-name-line">
               <span className="me-name">{profile?.name || 'Профиль'}</span>
-              <span className="status-pill">
-                <StatusDot color={statusColor} />
-                {profile?.status || 'В сети'}
-              </span>
             </span>
             <span className="me-sub">@{profile?.username || '...'}</span>
           </span>
+        </button>
+        <button
+          className="status-pill"
+          onClick={() => setStatusSheet(true)}
+          title={'Статус: ' + (profile?.status || 'В сети')}
+        >
+          <StatusDot color={statusColor} />
+          <span className="status-emoji">{statusEmoji(profile?.status)}</span>
         </button>
         <button className="icon-btn" onClick={() => push({ name: 'settings' })} title="Настройки">
           <Icon name="settings" size={21} />
@@ -248,7 +260,7 @@ export default function Home({ push }: { push: (r: any) => void }) {
                   <div className="row-title">
                     {u.name} {u.verified ? <span className="verified">✓</span> : null}
                   </div>
-                  <div className="row-sub">@{u.username} · {u.status}</div>
+                  <div className="row-sub">@{u.username} · {statusEmoji(u.status)} {u.status}</div>
                 </div>
                 <span className="link">Написать</span>
               </button>
@@ -311,14 +323,6 @@ export default function Home({ push }: { push: (r: any) => void }) {
                 <span className="chev">›</span>
               </button>
             ))}
-            <button className="row" onClick={() => push({ name: 'profile' })}>
-              <span className="row-emoji">👤</span>
-              <div className="row-main">
-                <div className="row-title">Мой профиль</div>
-                <div className="row-sub">Имя, фото, подарки</div>
-              </div>
-              <span className="chev">›</span>
-            </button>
             <button className="row row-danger" onClick={logout}>
               <span className="row-emoji">🚪</span>
               <div className="row-main">
@@ -346,11 +350,13 @@ export default function Home({ push }: { push: (r: any) => void }) {
                       <Avatar name={profile?.name} src={profile?.photoURL} size={54} />
                       <i className="story-plus">+</i>
                     </span>
-                    <small>Ваша история</small>
+                    <small>Ваша</small>
                   </button>
                   {myStories.length ? (
                     <button className="story-bubble" onClick={() => openStories(myStories)}>
-                      <span className="story-ring seen"><span className="story-preview">{myStories[0].text ? '💬' : '🖼️'}</span></span>
+                      <span className="story-ring">
+                        <Avatar name={profile?.name} src={profile?.photoURL} size={54} />
+                      </span>
                       <small>Мои · {myStories.length}</small>
                     </button>
                   ) : null}
@@ -359,11 +365,12 @@ export default function Home({ push }: { push: (r: any) => void }) {
                     return (
                       <button className="story-bubble" key={g.authorId} onClick={() => openStories(g.list)}>
                         <span className="story-ring">
-                          {first.media ? (
-                            <img src={first.media} alt="" />
-                          ) : (
-                            <Avatar name={first.authorName} size={54} seed={g.authorId} />
-                          )}
+                          <Avatar
+                            name={first.authorName}
+                            src={first.authorPhoto || first.media || ''}
+                            size={54}
+                            seed={g.authorId}
+                          />
                           <i className="story-dot" />
                         </span>
                         <small>{first.authorName?.split(' ')[0] || 'Друг'}</small>
@@ -463,10 +470,11 @@ export default function Home({ push }: { push: (r: any) => void }) {
               className={profile?.status === s.label ? 'status-opt on' : 'status-opt'}
               onClick={async () => {
                 await saveProfile(user.uid, { status: s.label, statusColor: s.color })
-                toast('Статус изменён')
+                toast(`Статус: ${s.emoji} ${s.label}`)
                 setStatusSheet(false)
               }}
             >
+              <span className="status-emoji big">{s.emoji}</span>
               <StatusDot color={s.color} />
               {s.label}
             </button>
@@ -512,11 +520,40 @@ export function StoryViewer({
   onSeen?: (id: string) => void
 }) {
   const [i, setI] = useState(startIndex)
+  const [muted, setMuted] = useState(false)
   const s = list[i]
+  const player = useRef<any>(null)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+
   useEffect(() => {
     if (!s) return
     onSeen?.(s.id)
   }, [s?.id])
+
+  /* Story music: a built-in melody or the uploaded audio file. */
+  useEffect(() => {
+    const stop = () => {
+      player.current?.stop()
+      player.current = null
+      if (audioRef.current) {
+        audioRef.current.pause()
+        audioRef.current = null
+      }
+    }
+    stop()
+    if (!s || muted) return stop
+    if (s.audio) {
+      const a = new Audio(s.audio)
+      a.loop = true
+      a.volume = 0.85
+      a.play().catch(() => {})
+      audioRef.current = a
+    } else if (s.musicTrack) {
+      const t = trackById(s.musicTrack)
+      if (t) player.current = playTrack(t)
+    }
+    return stop
+  }, [s?.id, muted])
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -547,7 +584,13 @@ export function StoryViewer({
           {s.video ? <video src={s.video} autoPlay muted loop playsInline /> : s.media ? <img src={s.media} alt="" /> : null}
           {s.text ? <div className={s.media || s.video ? 'story-text overlay' : 'story-text'}>{s.text}</div> : null}
         </div>
-        {s.music ? <div className="story-music">🎵 {s.music}</div> : null}
+        {s.music || s.audio || s.musicTrack ? (
+          <button className="story-music" onClick={() => setMuted((v) => !v)}>
+            <b>{muted ? '🔇' : '🎵'}</b>
+            <span>{s.music || (s.audio ? 'Своя музыка' : 'Музыка')}</span>
+            <i>{muted ? 'включить' : 'выключить'}</i>
+          </button>
+        ) : null}
         <div className="story-nav">
           <button onClick={() => setI(Math.max(0, i - 1))}>‹</button>
           <span>{i + 1} / {list.length}</span>

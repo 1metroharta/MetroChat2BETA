@@ -13,42 +13,19 @@ import Verify from './screens/Verify'
 import Settings from './screens/Settings'
 import Stories from './screens/Stories'
 import { Spinner } from './ui'
-import { saveProfile, setAt, val } from './rtdb'
+import { ensureAIChat, saveProfile } from './rtdb'
+import { ApprovalWatcher } from './screens/Approvals'
 
 type Route = { name: string; chatId?: string; storyId?: string }
 
 function AIEntry({ push }: { push: (r: Route) => void }) {
   const { user, profile } = useApp()
   useEffect(() => {
-    if (!user || !profile) return
+    if (!user) return
     const id = 'ai_' + user.uid
-    ;(async () => {
-      const exist = await val('chats/' + id)
-      if (!exist) {
-        const brief = {
-          id,
-          type: 'ai',
-          name: 'Metro AI',
-          about: 'Бесплатная нейросеть',
-          members: { [user.uid]: profile.name },
-          owner: user.uid,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        }
-        await setAt('chats/' + id, brief)
-        await setAt(`userChats/${user.uid}/${id}`, {
-          id,
-          type: 'ai',
-          name: 'Metro AI',
-          photoURL: '',
-          lastMessage: '',
-          lastSender: '',
-          updatedAt: Date.now(),
-          owner: user.uid,
-        })
-      }
-      push({ name: 'chat', chatId: id })
-    })()
+    // Open the chat right away, then create it in the background.
+    push({ name: 'chat', chatId: id })
+    ensureAIChat(user.uid, profile?.name || 'Я').catch(() => {})
   }, [user?.uid])
   return <div className="center full"><Spinner /></div>
 }
@@ -176,6 +153,7 @@ function Shell() {
       <div className="app-inner" key={top.name + (top.chatId || '') + (top.storyId || '')}>
         {view}
       </div>
+      {profile.twoFAEnabled && sessionStorage.getItem('mc_2fa') ? <ApprovalWatcher me={profile} /> : null}
     </div>
   )
 }

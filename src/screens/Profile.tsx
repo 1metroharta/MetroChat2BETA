@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useApp } from '../context'
 import { subscribeProfile, saveProfile, sub, claimUsername, usernameTaken } from '../rtdb'
-import { STATUSES, giftById } from '../data'
+import { STATUSES, giftById, statusEmoji } from '../data'
 import { Avatar, Badge, Icon, Sheet, StatusDot, Spinner, useToast } from '../ui'
 import { normalizeUsername } from '../lib'
 
@@ -94,10 +94,12 @@ export default function Profile({ back, push }: { back: () => void; push: (r: an
             <Avatar name={profile?.name} src={profile?.photoURL} size={92} />
             <div className="profile-name">
               {profile?.name} {profile?.verified ? <span className="verified big">✓</span> : null}
+              <span className="status-emoji big" title={profile?.status || 'В сети'}>
+                {statusEmoji(profile?.status)}
+              </span>
             </div>
             <div className="profile-username">@{profile?.username}</div>
             {profile?.bio ? <div className="profile-bio">{profile.bio}</div> : null}
-            <div className="status-pill"><StatusDot color={statusColor} />{profile?.status}</div>
             <div className="profile-chips">
               <Badge tone="violet">✦ {profile?.minds ?? 0} умов</Badge>
               <Badge tone="pink">🎁 {gifts.length} подарков</Badge>
@@ -179,6 +181,7 @@ export default function Profile({ back, push }: { back: () => void; push: (r: an
         <div className="status-grid">
           {STATUSES.map((s) => (
             <button key={s.label} className={status === s.label ? 'status-opt on' : 'status-opt'} onClick={() => setStatus(s.label)}>
+              <span className="status-emoji">{s.emoji}</span>
               <StatusDot color={s.color} />
               {s.label}
             </button>

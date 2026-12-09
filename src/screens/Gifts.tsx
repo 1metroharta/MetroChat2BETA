@@ -140,17 +140,22 @@ export default function Gifts({ back }: { back: () => void }) {
   }
 
   async function doTask(t: any) {
-    if (!profile?.ageVerified) return toast('Сначала подтвердите возраст по фото')
+    if (doneMap[t.id]) return toast('Это задание уже выполнено')
     if (earnedToday >= 5) return toast('5 заданий в день — это максимум')
-    if (doneMap[t.id]) return
+    if (busy) return
     setBusy(true)
+    setErr('')
     try {
       const done = { ...doneMap, [t.id]: true }
       await saveProfile(user.uid, {
         minds: minds + t.reward,
         daily: { date: todayKey(), done },
       })
+      await pushAt('transactions', { uid: user.uid, kind: 'task', taskId: t.id, amount: t.reward, at: Date.now() }).catch(() => {})
+      setOk(`Задание «${t.subject}» выполнено: +${t.reward} ✦`)
       toast(`+${t.reward} умов`)
+    } catch (e: any) {
+      setErr(e?.message || 'Не удалось записать задание. Проверьте интернет.')
     } finally {
       setBusy(false)
     }
@@ -279,8 +284,8 @@ export default function Gifts({ back }: { back: () => void }) {
                     <b>{t.subject}</b>
                     <div className="row-sub">{t.title}</div>
                   </div>
-                  <button className="btn btn-small" disabled={!!doneMap[t.id]} onClick={() => doTask(t)}>
-                    {doneMap[t.id] ? '✓' : '+25'}
+                  <button className="btn btn-small" disabled={!!doneMap[t.id] || busy} onClick={() => doTask(t)}>
+                    {doneMap[t.id] ? '✓ готово' : '+25'}
                   </button>
                 </div>
               ))}
@@ -297,9 +302,7 @@ export default function Gifts({ back }: { back: () => void }) {
                 <button
                   key={idx}
                   className="craft-slot"
-                  onClick={() => {
-                    if (!sel) setCraftA('')
-                  }}
+                  onClick={() => (idx === 0 ? setCraftA('') : setCraftB(''))}
                 >
                   {sel ? (
                     <>

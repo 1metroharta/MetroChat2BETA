@@ -47,6 +47,13 @@ export type Profile = {
   onboarded?: boolean
   createdAt?: number
   lastSeen?: number
+  emailPending?: boolean
+  emailVerified?: boolean
+  twoFAEnabled?: boolean
+  daily?: { date?: string; done?: Record<string, boolean> }
+  ageVerified?: { age: number; at: number }
+  ageV?: boolean
+  blocked?: Record<string, boolean>
 }
 
 export function subscribeProfile(uid: string, cb: (p: Profile | null) => void) {
@@ -69,15 +76,28 @@ export async function findUserByUsername(raw: string) {
 export async function searchUsers(raw: string, max = 12): Promise<Profile[]> {
   const term = normalizeUsername(String(raw || '').replace(/^@/, ''))
   if (!term) return []
-  // usernames is a flat map name -> uid; read once and filter by prefix.
-  const all = ((await val('usernames')) || {}) as Record<string, string>
-  const names = Object.keys(all)
+  let all: Record<string, string> = {}
+  try {
+    // usernames is a flat map name -> uid; read once and filter by prefix.
+    all = ((await val('usernames')) || {}) as Record<string, string>
+  } catch {
+    all = {}
+  }
+  let names = Object.keys(all)
     .filter((n) => n.startsWith(term))
     .slice(0, max)
+  // Fallback: exact username, in case listing the map is not allowed.
+  if (!names.length && all[term]) names = [term]
+  if (!names.length) {
+    const direct = await val('usernames/' + term).catch(() => null)
+    if (direct) names = [term]
+  }
   const out: Profile[] = []
   for (const n of names) {
-    const p = await getUser(all[n])
-    if (p) out.push({ ...p, uid: all[n] })
+    const uid = all[n] || ((await val('usernames/' + n).catch(() => null)) as string)
+    if (!uid) continue
+    const p = await getUser(uid).catch(() => null)
+    if (p) out.push({ ...p, uid })
   }
   return out
 }
@@ -338,19 +358,34 @@ export function subscribeSessions(uid: string, cb: (v: Session[]) => void) {
 
 export const removeSession = (uid: string, id: string) => removeAt(`sessions/${uid}/${id}`)
 
-/* ---------------------------- device login -------------------------- */
+/* ------------------------------- Metro AI --------------------------- */
 
-export const createApproval = async (meta: any) => {
-  const code = String(Math.floor(10 + Math.random() * 90))
-  await setAt('approvals/' + code, { ...meta, code, status: 'pending', createdAt: now() })
-  return code
+/** Makes sure the personal AI chat exists, then returns it. Safe to call often. */
+export async function ensureAIChat(uid: string, name: string): Promise<Chat> {
+  const id = 'ai_' + uid
+  const chat: Chat = {
+    id,
+    type: 'ai',
+    name: 'Metro AI',
+    about: 'Бесплатная нейросеть',
+    owner: uid,
+    members: { [uid]: name || 'Я' },
+    createdAt: now(),
+    updatedAt: now(),
+    lastMessage: '',
+    lastSender: '',
+  }
+  // update keeps old messages if the chat already exists
+  await updateAt('chats/' + id, chat)
+  await setAt(`userChats/${uid}/${id}`, {
+    id,
+    type: 'ai',
+    name: 'Metro AI',
+    photoURL: '',
+    lastMessage: '',
+    lastSender: '',
+    updatedAt: now(),
+    owner: uid,
+  }).catch(() => {})
+  return chat
 }
-
-export function subscribeApproval(code: string, cb: (v: any) => void) {
-  return sub('approvals/' + code, cb)
-}
-
-export const approveLogin = (code: string, uid: string, name: string) =>
-  updateAt('approvals/' + code, { status: 'approved', uid, name, approvedAt: now() })
-
-export const clearApproval = (code: string) => removeAt('approvals/' + code)

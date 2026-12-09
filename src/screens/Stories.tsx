@@ -3,6 +3,7 @@ import { useApp } from '../context'
 import { commentStory, publishStory, subscribeStories, viewStory } from '../rtdb'
 import { Avatar, Icon, Sheet, Spinner, useToast } from '../ui'
 import { StoryViewer } from './Home'
+import { TRACKS, playTrack, trackById } from '../music'
 
 const BGS = [
   'linear-gradient(135deg,#10b981,#0ea5e9)',
@@ -13,7 +14,6 @@ const BGS = [
   'linear-gradient(135deg,#84cc16,#14b8a6)',
 ]
 
-const MUSIC = ['Без музыки', 'Lo-fi chill', 'Neon dreams', 'Утренний рассвет', 'Deep focus', 'Ночной город']
 
 function compress(file: File, max = 900): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -50,13 +50,34 @@ export default function Stories({
   const [media, setMedia] = useState('')
   const [video, setVideo] = useState('')
   const [bg, setBg] = useState(BGS[0])
-  const [music, setMusic] = useState(MUSIC[0])
+  const [music, setMusic] = useState('')
+  const [audio, setAudio] = useState('')
+  const [playing, setPlaying] = useState(false)
   const [busy, setBusy] = useState(false)
   const [view, setView] = useState<any[] | null>(null)
   const [commentsFor, setCommentsFor] = useState<any>(null)
   const [comment, setComment] = useState('')
 
   useEffect(() => subscribeStories(setStories), [])
+
+  /* Short preview of the chosen melody or uploaded file. */
+  useEffect(() => {
+    if (!playing) return
+    let stop: any
+    let el: HTMLAudioElement | null = null
+    if (audio) {
+      el = new Audio(audio)
+      el.volume = 0.85
+      el.play().catch(() => {})
+    } else if (music) {
+      const t = trackById(music)
+      if (t) stop = playTrack(t)
+    }
+    return () => {
+      stop?.stop()
+      el?.pause()
+    }
+  }, [playing, audio, music])
 
   const mine = useMemo(() => stories.filter((s) => s.authorId === user?.uid), [stories, user?.uid])
   const others = useMemo(() => stories.filter((s) => s.authorId !== user?.uid), [stories, user?.uid])
@@ -73,7 +94,9 @@ export default function Stories({
         media,
         video,
         bg,
-        music: music === MUSIC[0] ? '' : music,
+        music: audio ? 'Своя музыка' : trackById(music)?.name || '',
+        musicTrack: audio ? '' : music,
+        audio,
         createdAt: Date.now(),
         viewers: {},
       })
@@ -202,10 +225,48 @@ export default function Stories({
         </div>
         <label className="field">
           <span className="field-label">Музыка</span>
-          <select value={music} onChange={(e) => setMusic(e.target.value)}>
-            {MUSIC.map((m) => <option key={m}>{m}</option>)}
+          <select
+            value={music}
+            onChange={(e) => {
+              setMusic(e.target.value)
+              setAudio('')
+              setPlaying(false)
+            }}
+          >
+            <option value="">Без музыки</option>
+            {TRACKS.map((t) => (
+              <option key={t.id} value={t.id}>{t.name}</option>
+            ))}
           </select>
         </label>
+        <div className="row-2">
+          <label className="btn btn-ghost btn-small">
+            🎧 Своя музыка
+            <input
+              type="file"
+              accept="audio/*"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (!f) return
+                if (f.size > 1.5 * 1024 * 1024) return toast('Аудио до 1,5 МБ')
+                const r = new FileReader()
+                r.onload = () => {
+                  setAudio(String(r.result))
+                  setMusic('')
+                  setPlaying(false)
+                  toast('Музыка добавлена')
+                }
+                r.readAsDataURL(f)
+              }}
+            />
+          </label>
+          {music || audio ? (
+            <button className="btn btn-ghost btn-small" onClick={() => setPlaying((p) => !p)}>
+              {playing ? '⏸ Пауза' : '▶ Прослушать'}
+            </button>
+          ) : null}
+        </div>
         <button className="btn btn-primary" onClick={publish} disabled={busy}>
           {busy ? <Spinner small /> : 'Опубликовать'}
         </button>

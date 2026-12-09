@@ -11,6 +11,7 @@ import { auth } from '../firebase'
 import { useApp } from '../context'
 import { normalizeUsername } from '../lib'
 import { claimUsername, saveProfile, usernameTaken, val } from '../rtdb'
+import { approveApproval, closeApproval, createApproval, subscribeApproval } from '../approvals'
 import { checkTotp } from '../totp'
 import { mailProvider } from '../device'
 import { Spinner } from '../ui'
@@ -278,10 +279,64 @@ export default function Auth() {
 
 /** Asks for the authenticator code when 2FA is on and this device is new. */
 export function TwoFAGate() {
-  const { user, logout } = useApp()
+  const { user, profile, logout } = useApp()
   const [code, setCode] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [reqId, setReqId] = useState('')
+  const [remote, setRemote] = useState<any>(null)
+  const [pin, setPin] = useState('')
+
+  /* Ask a device that is already signed in to show two digits. */
+  useEffect(() => {
+    if (!user) return
+    let alive = true
+    let created = ''
+    createApproval(user.uid, profile?.name || 'Я')
+      .then((id) => {
+        created = id
+        if (alive) setReqId(id)
+        else closeApproval(id)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+      if (created) closeApproval(created)
+    }
+  }, [user?.uid])
+
+  useEffect(() => {
+    if (!reqId) return
+    return subscribeApproval(reqId, setRemote)
+  }, [reqId])
+
+  function enter() {
+    sessionStorage.setItem('mc_2fa', '1')
+    window.dispatchEvent(new Event('mc:refresh'))
+  }
+
+  useEffect(() => {
+    if (remote?.status === 'approved') {
+      enter()
+      closeApproval(reqId)
+    }
+    if (remote?.status === 'denied') setErr('Вход отклонили на другом устройстве.')
+  }, [remote?.status])
+
+  async function submitPin() {
+    setErr('')
+    if (pin.length !== 2) return setErr('Введите две цифры.')
+    if (!remote) return setErr('Нет связи. Проверьте интернет.')
+    if (!remote.code) return setErr('На другом устройстве окно ещё не открылось. Подождите немного.')
+    if (pin === String(remote.code)) {
+      setBusy(true)
+      await approveApproval(reqId, user.uid, profile?.name || 'Я').catch(() => {})
+      setBusy(false)
+    } else {
+      setErr('Цифры не совпали. Посмотрите на другом устройстве.')
+      setPin('')
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -308,24 +363,47 @@ export function TwoFAGate() {
   return (
     <div className="auth-onboard">
       <div className="aurora"><i /><i /><i /><i /></div>
-      <form className="onboard-panel" onSubmit={submit}>
+      <div className="onboard-panel">
         <div className="mail-emoji">🔐</div>
-        <h1>Двухфакторная защита</h1>
-        <p className="onboard-sub">Введите 6 цифр из приложения-аутентификатора или резервный код.</p>
+        <h1>Подтвердите вход</h1>
+        <p className="onboard-sub">
+          Откройте MetroChat на уже доверенном устройстве. Там появится окно с двумя цифрами.
+          Введите их здесь.
+        </p>
         <input
           className="code-input"
           inputMode="numeric"
-          autoFocus
-          value={code}
-          onChange={(e) => setCode(e.target.value.toUpperCase().slice(0, 9))}
-          placeholder="000000"
+          maxLength={2}
+          value={pin}
+          onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+          placeholder="00"
+          style={{ letterSpacing: '0.6em', fontSize: 34 }}
         />
-        {err ? <div className="error">{err}</div> : null}
-        <button className="btn btn-primary btn-lg" disabled={busy || code.length < 6}>
-          {busy ? <Spinner small /> : 'Подтвердить'}
+        <button className="btn btn-primary btn-lg" disabled={busy || pin.length !== 2} onClick={submitPin}>
+          {busy ? <Spinner small /> : 'Подтвердить код'}
         </button>
+        <p className="hint">{remote?.code ? 'Код ожидает на другом устройстве.' : 'Ждём окно на другом устройстве…'}</p>
+
+        {err ? <div className="error">{err}</div> : null}
+
+        <details className="gate-more">
+          <summary>Ввести код из приложения-аутентификатора</summary>
+          <form onSubmit={submit}>
+            <input
+              className="code-input"
+              inputMode="numeric"
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase().slice(0, 9))}
+              placeholder="000000"
+            />
+            <button className="btn btn-primary" disabled={busy || code.length < 6}>
+              {busy ? <Spinner small /> : 'Подтвердить'}
+            </button>
+          </form>
+        </details>
+
         <button type="button" className="link center-link" onClick={logout}>Выйти</button>
-      </form>
+      </div>
     </div>
   )
 }

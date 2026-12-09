@@ -481,9 +481,6 @@ function SecuritySection({ uid, profile, Head, toast }: any) {
   const [code, setCode] = useState('')
   const [codes, setCodes] = useState<string[]>([])
   const [sessions, setSessions] = useState<any[]>([])
-  const [approve, setApprove] = useState(false)
-  const [approveCode, setApproveCode] = useState('')
-  const [approveMsg, setApproveMsg] = useState('')
 
   useEffect(() => {
     canUseBiometrics().then(setBioOk)
@@ -501,7 +498,14 @@ function SecuritySection({ uid, profile, Head, toast }: any) {
       setBioOn(true)
       toast('Вход по лицу или отпечатку включён')
     } catch (e: any) {
-      toast(e.message || 'Устройство не поддержало вход по биометрии')
+      const name = String(e?.name || '')
+      toast(
+        name === 'NotAllowedError'
+          ? 'Запрос отменён или устройство не подтвердило вас'
+          : name === 'SecurityError'
+          ? 'Браузер запретил биометрию на этом адресе. Нужен https.'
+          : e?.message || 'Устройство не поддержало вход по биометрии'
+      )
     }
   }
 
@@ -530,6 +534,7 @@ function SecuritySection({ uid, profile, Head, toast }: any) {
                       const list = backupCodes(10)
                       await setAt('secrets/' + uid, { twoFASecret: secret, backupCodes: list })
                       await saveProfile(uid, { twoFAEnabled: true })
+                      sessionStorage.setItem('mc_2fa', '1')
                       setCodes(list)
                       setTwoFA(true)
                       toast('2FA включена')
@@ -571,11 +576,21 @@ function SecuritySection({ uid, profile, Head, toast }: any) {
           <button className="list-row" onClick={() => (bioOn ? (disableBiometrics(), setBioOn(false), toast('Выключено')) : enableBio())}>
             <span className="lr-emoji">🫆</span>
             <span className="lr-main">
-              <b>Вход по лицу или отпечатку</b>
-              <small>{bioOk ? (bioOn ? 'Включено на этом устройстве' : 'Доступно на устройстве') : 'Устройство не поддерживает'}</small>
+              <b>Вход по биометрии</b>
+              <small>
+                {bioOk
+                  ? bioOn
+                    ? 'Включено: лицо, отпечаток или PIN системы'
+                    : 'Доступно на устройстве'
+                  : 'Устройство не поддерживает'}
+              </small>
             </span>
             <Toggle on={bioOn} />
           </button>
+          <p className="hint">
+            Система сама выбирает способ: отпечаток, лицо или PIN. Если лицо не срабатывает, включите его в
+            настройках телефона или компьютера (Windows Hello, Face ID).
+          </p>
           <button className="list-row" onClick={() => unlockWithBiometrics().then(() => toast('Устройство подтвердило вас')).catch(() => toast('Не получилось'))}>
             <span className="lr-emoji">🔓</span>
             <span className="lr-main"><b>Проверить сейчас</b><small>Разблокировать MetroChat</small></span>
@@ -591,24 +606,12 @@ function SecuritySection({ uid, profile, Head, toast }: any) {
         </div>
 
         <div className="set-group">
-          <div className="set-group-title">Вход с другого устройства</div>
-          <p className="hint">Откройте MetroChat на телефоне, введите код из двух цифр и подтвердите.</p>
-          <div className="approve-row">
-            <input inputMode="numeric" maxLength={2} placeholder="00" value={approveCode} onChange={(e) => setApproveCode(e.target.value.replace(/\D/g, ''))} />
-            <button
-              className="btn btn-primary btn-small"
-              onClick={async () => {
-                if (approveCode.length !== 2) return toast('Введите две цифры')
-                const m = await import('../rtdb')
-                await m.approveLogin(approveCode, uid, profile?.name || 'Я')
-                setApproveMsg('Устройство одобрено ✅')
-                setApproveCode('')
-              }}
-            >
-              Подтвердить
-            </button>
+          <div className="set-group-title">Новое устройство</div>
+          <div className="ok-box">
+            Когда кто-то войдёт с нового телефона или компьютера, на этом устройстве само откроется окно
+            с двумя цифрами. Введите эти цифры на новом устройстве — и вход разрешён.
           </div>
-          {approveMsg ? <div className="ok-box">{approveMsg}</div> : null}
+          <p className="hint">Окно показывается, пока 2FA включена. Ничего искать в настройках не нужно.</p>
         </div>
 
         <div className="set-group">

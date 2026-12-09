@@ -4,6 +4,7 @@ import {
   Chat as ChatType,
   addMember,
   chatTitle,
+  ensureAIChat,
   isAdminOf,
   isMember,
   leaveChat,
@@ -93,6 +94,16 @@ export default function Chat({ chatId, back, push }: { chatId: string; back: () 
   const endRef = useRef<HTMLDivElement>(null)
   const lastHandled = useRef<string>('')
   const pressTimer = useRef<any>(null)
+
+  const isAI = chat?.type === 'ai' || chatId.startsWith('ai_')
+
+  /* The AI chat must exist even if the first try failed. */
+  useEffect(() => {
+    if (!user || chat || !chatId.startsWith('ai_')) return
+    ensureAIChat(user.uid, profile?.name || 'Я')
+      .then(setChat)
+      .catch(() => {})
+  }, [chatId, chat, user?.uid])
 
   useEffect(() => {
     const a = subscribeChat(chatId, setChat)
@@ -200,7 +211,10 @@ export default function Chat({ chatId, back, push }: { chatId: string; back: () 
   const isChannel = chat?.type === 'channel'
   const isAdmin = isAdminOf(chat, user?.uid || '')
   const canWrite = !isChannel || isAdmin
-  const title = useMemo(() => chatTitle(chat, user?.uid || ''), [chat, user?.uid])
+  const title = useMemo(
+    () => (isAI && !chat ? 'Metro AI' : chatTitle(chat, user?.uid || '')),
+    [chat, user?.uid, isAI]
+  )
 
   const subtitle = !chat
     ? ''
@@ -219,12 +233,14 @@ export default function Chat({ chatId, back, push }: { chatId: string; back: () 
   )
 
   async function send(kind = 'text', extra: any = {}) {
-    if (!chat || !user) return
+    const target = chat || (isAI && user ? ({ id: chatId, type: 'ai', name: 'Metro AI', members: { [user.uid]: profile?.name || 'Я' } } as any) : null)
+    if (!target || !user) return
+    if (!chat && isAI) ensureAIChat(user.uid, profile?.name || 'Я').then(setChat).catch(() => {})
     const v = text.trim()
     if (kind === 'text' && !v) return
     setText('')
     await setTyping(chat.id, user.uid, profile?.name || '', false).catch(() => {})
-    await sendMessage(chat, {
+    await sendMessage(target, {
       sender: user.uid,
       senderName: profile?.name || 'Я',
       kind,
@@ -252,7 +268,7 @@ export default function Chat({ chatId, back, push }: { chatId: string; back: () 
       <header className="chat-header">
         <button className="icon-btn" onClick={back}><Icon name="back" size={22} /></button>
         <button className="chat-title" onClick={() => setInfo(true)}>
-          <Avatar name={title} src={chat?.photoURL} emoji={chat?.type === 'ai' ? '✨' : undefined} size={40} seed={chatId} />
+          <Avatar name={title} src={chat?.photoURL} emoji={isAI ? '✨' : undefined} size={40} seed={chatId} />
           <span>
             <span className="chat-name">{title}</span>
             <span className="chat-sub">
@@ -268,7 +284,7 @@ export default function Chat({ chatId, back, push }: { chatId: string; back: () 
       </header>
 
       <div className="messages">
-        {chat?.type === 'ai' && (
+        {isAI && (
           <div className="ai-hero">
             <div className="ai-orb">✦</div>
             <div className="ai-title">Metro AI</div>
@@ -421,7 +437,7 @@ export default function Chat({ chatId, back, push }: { chatId: string; back: () 
           <button className="plus-btn" onClick={() => setPlus(true)}><Icon name="plus" size={20} /></button>
           <input
             value={text}
-            placeholder={chat?.type === 'ai' ? 'Спросить Metro AI…' : 'Сообщение…'}
+            placeholder={isAI ? 'Спросить Metro AI…' : 'Сообщение…'}
             onChange={(e) => onType(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
