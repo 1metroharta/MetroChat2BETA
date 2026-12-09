@@ -1,0 +1,105 @@
+rules_version = '2';
+
+// MetroChat — Firestore rules
+// Deploy: firebase deploy --only firestore:rules
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.username is string
+        && request.resource.data.name is string;
+      allow update: if signedIn() && request.auth.uid == uid;
+      allow delete: if false;
+    }
+
+    // username -> uid map for unique @nicks
+    match /usernames/{username} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+      allow update: if false;
+    }
+
+    // ---------- chats ----------
+    match /chats/{chatId} {
+      function chat() {
+        return get(/databases/$(database)/documents/chats/$(chatId)).data;
+      }
+      function isMember() {
+        return signedIn() && request.auth.uid in resource.data.members;
+      }
+      function isAdmin() {
+        return signedIn() && (
+          resource.data.owner == request.auth.uid ||
+          request.auth.uid in resource.data.get('admins', [])
+        );
+      }
+
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.auth.uid in request.resource.data.members
+        && request.resource.data.type in ['dm', 'group', 'channel', 'bot', 'ai'];
+      // members can update (name, photo, last message);
+      // anyone signed in can subscribe to a public channel
+      allow update: if signedIn() && (
+        request.auth.uid in resource.data.members
+        || (
+          resource.data.type == 'channel'
+          && resource.data.get('isPublic', false) == true
+          && request.auth.uid in request.resource.data.members
+        )
+      );
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+
+      match /messages/{messageId} {
+        function member() {
+          return signedIn()
+            && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members;
+        }
+        function isPublicChannel() {
+          return signedIn()
+            && get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'channel';
+        }
+        allow read: if member() || isPublicChannel();
+        allow create: if member()
+          && (
+            request.resource.data.sender == request.auth.uid
+            || request.resource.data.sender in ['ai', 'bot']
+          );
+        allow update, delete: if signedIn() && resource.data.sender == request.auth.uid;
+      }
+    }
+
+    // ---------- bots ----------
+    match /bots/{botId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      allow update: if signedIn() && resource.data.owner == request.auth.uid;
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+    }
+
+    // ---------- gifts ----------
+    match /gifts/{giftId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid;
+      allow update: if signedIn() && resource.data.owner == request.auth.uid;
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+    }
+
+    // ---------- verification requests ----------
+    match /verifications/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || request.auth.token.admin == true);
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.uid == request.auth.uid;
+      allow delete: if false;
+    }
+  }
+}
