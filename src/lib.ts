@@ -47,38 +47,67 @@ export type ChatMsg = { role: 'system' | 'user' | 'assistant'; content: string }
 
 const AI_URL = 'https://text.pollinations.ai/openai'
 const AI_MODEL = (import.meta as any).env?.VITE_POLLINATIONS_MODEL || 'openai'
+const AI_MODELS = [AI_MODEL, 'openai-fast']
+
+async function timed(url: string, init: RequestInit, ms = 15000) {
+  const c = new AbortController()
+  const t = setTimeout(() => c.abort(), ms)
+  try {
+    return await fetch(url, { ...init, signal: c.signal })
+  } finally {
+    clearTimeout(t)
+  }
+}
+
+async function askOnce(msgs: ChatMsg[], model: string, temperature: number) {
+  const r = await timed(AI_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, messages: msgs, temperature, referrer: 'metrochat' }),
+  })
+  if (!r.ok) throw new Error('HTTP ' + r.status)
+  const j = await r.json()
+  const text = j?.choices?.[0]?.message?.content
+  if (typeof text === 'string' && text.trim()) return text.trim()
+  throw new Error('empty answer')
+}
+
+async function askGet(msgs: ChatMsg[], model: string, temperature: number) {
+  const last = msgs.filter((m) => m.role !== 'system').slice(-1)[0]
+  const prompt = (msgs.find((m) => m.role === 'system')?.content ? msgs[0].content + '\n\n' : '') + (last?.content || 'Привет')
+  const r = await timed(
+    `https://text.pollinations.ai/${encodeURIComponent(prompt)}?model=${encodeURIComponent(model)}&temperature=${temperature}`,
+    {},
+    15000
+  )
+  if (!r.ok) throw new Error('HTTP ' + r.status)
+  const txt = await r.text()
+  if (!txt || txt.trim().length < 2) throw new Error('empty answer')
+  return txt.trim()
+}
 
 export async function askAI(messages: ChatMsg[], opts: { system?: string; temperature?: number } = {}): Promise<string> {
   const msgs = opts.system ? [{ role: 'system' as const, content: opts.system }, ...messages] : messages
-  const body = {
-    model: AI_MODEL,
-    messages: msgs,
-    temperature: opts.temperature ?? 0.7,
-    referrer: 'metrochat',
+  const temperature = opts.temperature ?? 0.7
+  let last: any = null
+  // The free service drops requests now and then, so try a few times.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    for (const model of AI_MODELS) {
+      try {
+        return await askOnce(msgs, model, temperature)
+      } catch (e) {
+        last = e
+      }
+      try {
+        return await askGet(msgs, model, temperature)
+      } catch (e) {
+        last = e
+      }
+    }
+    if (attempt < 2) await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)))
   }
-  try {
-    const r = await fetch(AI_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    if (!r.ok) throw new Error('HTTP ' + r.status)
-    const j = await r.json()
-    const text = j?.choices?.[0]?.message?.content
-    if (typeof text === 'string' && text.trim()) return text.trim()
-    throw new Error('empty answer')
-  } catch (e) {
-    // GET fallback of the same free API
-    const last = msgs.filter((m) => m.role !== 'system').slice(-1)[0]
-    const prompt = (opts.system ? opts.system + '\n\n' : '') + (last?.content || 'Привет')
-    const r2 = await fetch(
-      `https://text.pollinations.ai/${encodeURIComponent(prompt)}?model=${encodeURIComponent(AI_MODEL)}&temperature=${opts.temperature ?? 0.7}`
-    )
-    if (!r2.ok) throw new Error('Metro AI сейчас недоступен. Попробуйте через минуту.')
-    const txt = await r2.text()
-    if (!txt || txt.length < 2) throw new Error('Metro AI не ответил. Попробуйте снова.')
-    return txt.trim()
-  }
+  const code = String(last?.message || '')
+  throw new Error(code.includes('HTTP') ? `Metro AI перегружен (${code}). Напишите ещё раз через минуту.` : 'Metro AI сейчас недоступен. Напишите ещё раз через минуту.')
 }
 
 /* ---------------- Age check with a real local neural network ---------------- */

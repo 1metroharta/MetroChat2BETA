@@ -493,6 +493,11 @@ function SecuritySection({ uid, profile, Head, toast }: any) {
   }, [uid])
 
   async function enableBio() {
+    if (!bioOk) {
+      return toast(
+        'Это устройство не даёт доступ к лицу или отпечатку. Включите его на телефоне или на компьютере с Windows Hello.'
+      )
+    }
     try {
       await registerBiometrics(uid, profile?.name || 'MetroChat')
       setBioOn(true)
@@ -591,7 +596,23 @@ function SecuritySection({ uid, profile, Head, toast }: any) {
             Система сама выбирает способ: отпечаток, лицо или PIN. Если лицо не срабатывает, включите его в
             настройках телефона или компьютера (Windows Hello, Face ID).
           </p>
-          <button className="list-row" onClick={() => unlockWithBiometrics().then(() => toast('Устройство подтвердило вас')).catch(() => toast('Не получилось'))}>
+          <button
+            className="list-row"
+            onClick={async () => {
+              if (!bioOn) return toast('Сначала включите вход по биометрии')
+              try {
+                await unlockWithBiometrics()
+                toast('Устройство подтвердило вас')
+              } catch (e: any) {
+                const name = String(e?.name || '')
+                toast(
+                  name === 'NotAllowedError'
+                    ? 'Отменено. Приложите палец или посмотрите в камеру ещё раз'
+                    : e?.message || 'Устройство не подтвердило вас'
+                )
+              }
+            }}
+          >
             <span className="lr-emoji">🔓</span>
             <span className="lr-main"><b>Проверить сейчас</b><small>Разблокировать MetroChat</small></span>
             <span className="chev">›</span>

@@ -226,7 +226,8 @@ export async function toggleReaction(chatId: string, msgId: string, emoji: strin
 
 export async function getOrCreateDM(me: Profile, other: Profile) {
   const id = dmId(me.uid, other.uid)
-  const exist = (await val('chats/' + id)) as Chat | null
+  // A missing chat is not readable under the rules, so an error means "no chat yet".
+  const exist = (await val('chats/' + id).catch(() => null)) as Chat | null
   if (exist) return id
   const chat: Chat = {
     id,
@@ -241,7 +242,21 @@ export async function getOrCreateDM(me: Profile, other: Profile) {
     lastSender: '',
   }
   await setAt('chats/' + id, chat)
-  await mirrorChat(chat)
+  try {
+    await mirrorChat(chat)
+  } catch {
+    // Keep the chat in my own list even if the short list for the other side fails.
+    await setAt(`userChats/${me.uid}/${id}`, {
+      id,
+      type: 'dm',
+      name: other.name,
+      photoURL: other.photoURL || '',
+      lastMessage: '',
+      lastSender: '',
+      updatedAt: now(),
+      owner: me.uid,
+    }).catch(() => {})
+  }
   return id
 }
 
