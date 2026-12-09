@@ -284,8 +284,13 @@ export default function Gifts({ back }: { back: () => void }) {
                     <b>{t.subject}</b>
                     <div className="row-sub">{t.title}</div>
                   </div>
-                  <button className="btn btn-small" disabled={!!doneMap[t.id] || busy} onClick={() => doTask(t)}>
-                    {doneMap[t.id] ? '✓ готово' : '+25'}
+                  <button
+                    className="btn btn-small"
+                    disabled={!!doneMap[t.id] || busy}
+                    title={doneMap[t.id] ? 'Готово' : 'Выполнить'}
+                    onClick={() => doTask(t)}
+                  >
+                    {doneMap[t.id] ? '✓' : '+25'}
                   </button>
                 </div>
               ))}
