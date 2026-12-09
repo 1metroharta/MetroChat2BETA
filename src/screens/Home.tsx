@@ -291,9 +291,11 @@ export default function Home({ push }: { push: (r: any) => void }) {
         )}
       </div>
 
-      <button className="fab" onClick={() => setComposer(true)} title="Новое">
-        <Icon name="pencil" size={22} />
-      </button>
+      {tab === 'chats' || tab === 'groups' ? (
+        <button className="fab" onClick={() => setComposer(true)} title="Новое">
+          <Icon name="pencil" size={22} />
+        </button>
+      ) : null}
 
       <nav className="bottomnav">
         <span
