@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   createUserWithEmailAndPassword,
   deleteUser,
@@ -287,14 +287,20 @@ export function TwoFAGate() {
   const [pin, setPin] = useState('')
 
   /* Ask a device that is already signed in to show two digits. */
+  const statusRef = useRef('')
+
   useEffect(() => {
     if (!user) return
     const uid = user.uid
     createApproval(uid, profile?.name || 'Я').catch(() => {})
-    const off = subscribeApproval(uid, setRemote)
+    const off = subscribeApproval(uid, (v) => {
+      statusRef.current = v?.status || ''
+      setRemote(v)
+    })
     return () => {
       off()
-      closeApproval(uid)
+      // Keep an approved request: the trusted device shows its "done" card and removes it.
+      if (statusRef.current !== 'approved') closeApproval(uid)
     }
   }, [user?.uid])
 
