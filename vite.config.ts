@@ -11,6 +11,8 @@ const known = [
 ]
 
 export default defineConfig({
+  // Relative asset paths, so the build also works under /MetroChat2BETA/ on GitHub Pages.
+  base: './',
   plugins: [react()],
   server: { port: 3000, host: '0.0.0.0', allowedHosts: [...extra, ...known] },
   preview: { port: 3000, host: '0.0.0.0', allowedHosts: true },

@@ -266,6 +266,10 @@ img { display: block; max-width: 100%; }
 .chat-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .time { font-size: 11px; color: var(--muted); }
 
+.stories-wrap { overflow: hidden; max-height: 150px; opacity: 1; transition: max-height 0.3s ease, opacity 0.25s ease, transform 0.3s ease; }
+.stories-wrap.hidden { max-height: 0; opacity: 0; transform: translateY(-8px); pointer-events: none; }
+.stories-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; margin: 0 0 10px; padding: 9px 12px; border-radius: 14px; border: 1px dashed var(--line); background: var(--surface-2, rgba(255, 255, 255, 0.04)); color: var(--text); font-size: 13px; cursor: pointer; }
+.stories-hint-sub { font-size: 11.5px; color: var(--muted); }
 .stories-bar { display: flex; gap: 12px; overflow-x: auto; padding: 4px 2px 12px; scrollbar-width: none; }
 .stories-bar::-webkit-scrollbar { display: none; }
 .story-bubble { background: none; border: none; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 0; flex: 0 0 auto; width: 66px; }

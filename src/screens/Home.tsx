@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../context'
 import {
   Chat,
@@ -50,6 +50,55 @@ export default function Home({ push }: { push: (r: any) => void }) {
   const [folder, setFolder] = useState('all')
   const [storyView, setStoryView] = useState<any[] | null>(null)
   const [storyIdx, setStoryIdx] = useState(0)
+  const [storiesHidden, setStoriesHidden] = useState(() => {
+    try {
+      return localStorage.getItem('mc_stories_hidden') === '1'
+    } catch {
+      return false
+    }
+  })
+  const bodyRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('mc_stories_hidden', storiesHidden ? '1' : '0')
+    } catch {}
+  }, [storiesHidden])
+
+  // Swipe up on the chat list hides the stories. Swipe down shows them again.
+  useEffect(() => {
+    const el = bodyRef.current
+    if (!el) return
+    let x0 = 0
+    let y0 = 0
+    let active = false
+    const start = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        active = false
+        return
+      }
+      active = true
+      x0 = e.touches[0].clientX
+      y0 = e.touches[0].clientY
+    }
+    const end = (e: TouchEvent) => {
+      if (!active) return
+      active = false
+      const t = e.changedTouches[0]
+      if (!t) return
+      const dx = t.clientX - x0
+      const dy = t.clientY - y0
+      if (Math.abs(dy) < 55 || Math.abs(dx) > Math.abs(dy)) return
+      if (el.scrollTop > 4) return
+      setStoriesHidden(dy < 0)
+    }
+    el.addEventListener('touchstart', start, { passive: true })
+    el.addEventListener('touchend', end, { passive: true })
+    return () => {
+      el.removeEventListener('touchstart', start)
+      el.removeEventListener('touchend', end)
+    }
+  }, [])
 
   useEffect(() => {
     if (!user) return
@@ -179,7 +228,7 @@ export default function Home({ push }: { push: (r: any) => void }) {
         {q ? <button className="clear" onClick={() => setQ('')}>×</button> : null}
       </div>
 
-      <div className="screen-body no-pad-top">
+      <div className="screen-body no-pad-top" ref={bodyRef}>
         {q ? (
           <div className="search-results">
             {botRes.map((b) => (
@@ -281,8 +330,16 @@ export default function Home({ push }: { push: (r: any) => void }) {
           </div>
         ) : (
           <>
-            {tab === 'chats' ? (
+            {storiesHidden && (tab === 'chats' || tab === 'groups') ? (
+              <button className="stories-hint" onClick={() => setStoriesHidden(false)}>
+                <span>📖 Истории скрыты</span>
+                <span className="stories-hint-sub">Свайп вниз, чтобы открыть</span>
+              </button>
+            ) : null}
+
+            {tab === 'chats' || tab === 'groups' ? (
               <>
+                <div className={storiesHidden ? 'stories-wrap hidden' : 'stories-wrap'} aria-hidden={storiesHidden}>
                 <div className="stories-bar">
                   <button className="story-bubble" onClick={() => push({ name: 'stories' })}>
                     <span className="story-ring add">
@@ -314,8 +371,9 @@ export default function Home({ push }: { push: (r: any) => void }) {
                     )
                   })}
                 </div>
+                </div>
 
-                {folders.length ? (
+                {folders.length && tab === 'chats' ? (
                   <div className="folder-bar">
                     <button className={folder === 'all' ? 'folder-chip on' : 'folder-chip'} onClick={() => setFolder('all')}>
                       Все
