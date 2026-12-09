@@ -1,0 +1,124 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "users": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "secrets": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "usernames": {
+      ".read": "auth != null",
+      "$name": {
+        ".write": "auth != null && (!data.exists() || data.val() === auth.uid)"
+      }
+    },
+
+    "userChats": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$chatId": {
+          ".write": "auth != null && (auth.uid === $uid || root.child('chats').child($chatId).child('members').child(auth.uid).exists())"
+        }
+      }
+    },
+
+    "chats": {
+      "$chatId": {
+        ".read": "auth != null && (data.child('members').child(auth.uid).exists() || data.child('type').val() === 'channel' || data.child('type').val() === 'ai')",
+        ".write": "auth != null && (!data.exists() || data.child('members').child(auth.uid).exists() || data.child('owner').val() === auth.uid || data.child('type').val() === 'channel')",
+
+        "messages": {
+          ".read": "auth != null && (root.child('chats').child($chatId).child('members').child(auth.uid).exists() || root.child('chats').child($chatId).child('type').val() === 'channel')",
+          "$msgId": {
+            ".write": "auth != null && (root.child('chats').child($chatId).child('members').child(auth.uid).exists() || root.child('chats').child($chatId).child('type').val() === 'channel')"
+          }
+        },
+
+        "reactions": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        },
+
+        "typing": {
+          ".read": "auth != null",
+          ".write": "auth != null"
+        }
+      }
+    },
+
+    "publicChannels": {
+      ".read": "auth != null",
+      "$chatId": {
+        ".write": "auth != null"
+      }
+    },
+
+    "bots": {
+      ".read": "auth != null",
+      "$botId": {
+        ".write": "auth != null && (!data.exists() || data.child('owner').val() === auth.uid)"
+      }
+    },
+
+    "gifts": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    },
+
+    "transactions": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    },
+
+    "stories": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    },
+
+    "folders": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "settings": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "sessions": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "verifications": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "approvals": {
+      "$code": {
+        ".read": "auth != null",
+        ".write": "auth != null"
+      }
+    }
+  }
+}

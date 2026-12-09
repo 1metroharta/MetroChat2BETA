@@ -1,30 +1,18 @@
 import { useEffect, useState } from 'react'
-import {
-  collection,
-  doc,
-  getDocs,
-  limit,
-  onSnapshot,
-  query,
-  setDoc,
-  where,
-} from 'firebase/firestore'
-import { db } from '../firebase'
 import { useApp } from '../context'
-import { createChat, sendMessage } from '../api'
+import { createChat, saveBot, sendMessage, subscribeBots, val } from '../rtdb'
 import { normalizeUsername } from '../lib'
-import { Avatar, Badge, Empty, Icon, Sheet, Spinner } from '../ui'
+import { Avatar, Badge, Icon, Spinner, useToast } from '../ui'
 
 type Block = { trigger: string; reply: string }
 
 const emptyBlock = (): Block => ({ trigger: '', reply: '' })
 
-export default function Bots({ back, push, openChat }: { back: () => void; push: (r: any) => void; openChat: (id: string) => void }) {
+export default function Bots({ back, openChat }: { back: () => void; push: (r: any) => void; openChat: (id: string) => void }) {
   const { user, profile } = useApp()
+  const toast = useToast()
   const [view, setView] = useState<'list' | 'builder'>('list')
-  const [myBots, setMyBots] = useState<any[]>([])
-  const [publicBots, setPublicBots] = useState<any[]>([])
-  const [myBotChats, setMyBotChats] = useState<any[]>([])
+  const [bots, setBots] = useState<any[]>([])
 
   const [botId, setBotId] = useState('')
   const [name, setName] = useState('')
@@ -32,30 +20,16 @@ export default function Bots({ back, push, openChat }: { back: () => void; push:
   const [description, setDescription] = useState('')
   const [welcome, setWelcome] = useState('Добро пожаловать! Что вы хотите сделать?')
   const [fallback, setFallback] = useState('Я не понял. Напишите другие слова.')
-  const [blocks, setBlocks] = useState<Block[]>([
-    { trigger: 'Привет', reply: 'Добро пожаловать! Что вы хотите сделать?' },
-  ])
+  const [blocks, setBlocks] = useState<Block[]>([{ trigger: 'Привет', reply: 'Добро пожаловать! Что вы хотите сделать?' }])
   const [isPublic, setIsPublic] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [ok, setOk] = useState('')
 
-  useEffect(() => {
-    if (!user) return
-    const un1 = onSnapshot(query(collection(db, 'bots'), where('owner', '==', user.uid)), (s) =>
-      setMyBots(s.docs.map((d) => ({ id: d.id, ...d.data() })))
-    )
-    const un2 = onSnapshot(query(collection(db, 'chats'), where('members', 'array-contains', user.uid)), (s) =>
-      setMyBotChats(s.docs.map((d) => d.data()).filter((c: any) => c.type === 'bot'))
-    )
-    getDocs(query(collection(db, 'bots'), where('isPublic', '==', true), limit(40)))
-      .then((s) => setPublicBots(s.docs.map((d) => ({ id: d.id, ...d.data() }))))
-      .catch(() => setPublicBots([]))
-    return () => {
-      un1()
-      un2()
-    }
-  }, [user])
+  useEffect(() => subscribeBots(setBots), [])
+
+  const myBots = bots.filter((b) => b.owner === user?.uid)
+  const publicBots = bots.filter((b) => b.isPublic && b.owner !== user?.uid)
 
   function reset() {
     setBotId('')
@@ -82,23 +56,19 @@ export default function Bots({ back, push, openChat }: { back: () => void; push:
     setView('builder')
   }
 
-  async function checkUsername(uname: string) {
-    const snap = await getDocs(query(collection(db, 'bots'), where('username', '==', uname), limit(5)))
-    return !snap.docs.some((d) => d.id !== botId)
-  }
-
   async function save(publish: boolean) {
     setErr('')
     setOk('')
     const uname = normalizeUsername(username)
     if (name.trim().length < 2) return setErr('Введите название бота.')
-    if (uname.length < 3) return setErr('Username: не меньше 3 символов (латиница, цифры, _).')
+    if (uname.length < 3) return setErr('Username: не меньше 3 символов.')
     if (blocks.some((b) => !b.trigger.trim() || !b.reply.trim())) return setErr('У всех блоков должны быть «Когда» и «Ответ».')
     setBusy(true)
     try {
-      if (!(await checkUsername(uname))) throw new Error('Этот @username занят другим ботом.')
-      const id = botId || doc(collection(db, 'bots')).id
-      await setDoc(doc(db, 'bots', id), {
+      const all = bots
+      if (all.some((b) => b.username === uname && b.id !== botId)) throw new Error('Этот @username занят другим ботом.')
+      const id = botId || 'bot_' + Date.now().toString(36)
+      await saveBot(id, {
         id,
         owner: user.uid,
         ownerName: profile?.name || '',
@@ -109,28 +79,26 @@ export default function Bots({ back, push, openChat }: { back: () => void; push:
         fallback: fallback.trim(),
         blocks: blocks.map((b) => ({ trigger: b.trigger.trim(), reply: b.reply.trim() })),
         isPublic: publish ? true : isPublic,
-        updatedAt: new Date(),
+        updatedAt: Date.now(),
       })
       setBotId(id)
       setIsPublic(publish ? true : isPublic)
       setOk(publish ? 'Бот запущен. Он появился в поиске.' : 'Сохранено.')
       if (publish) {
-        const existing = myBotChats.find((c: any) => c.botId === id)
-        if (existing) {
-          openChat(existing.id)
-        } else {
-          const chatId = await createChat({
-            type: 'bot',
-            botId: id,
-            name: name.trim(),
-            about: description.trim(),
-            owner: user.uid,
-            members: [user.uid],
-            memberNames: { [user.uid]: profile?.name || '' },
-          })
-          await sendMessage(chatId, { sender: 'bot', senderName: name.trim(), text: welcome.trim() })
-          openChat(chatId)
-        }
+        const chatId = await createChat({
+          type: 'bot',
+          botId: id,
+          name: name.trim(),
+          about: description.trim(),
+          owner: user.uid,
+          members: { [user.uid]: profile?.name || '' },
+        })
+        await sendMessage(
+          { id: chatId, type: 'bot', name: name.trim(), members: { [user.uid]: profile?.name || '' } } as any,
+          { sender: 'bot', senderName: name.trim(), text: welcome.trim() }
+        )
+        toast('Бот запущен')
+        openChat(chatId)
       }
     } catch (e: any) {
       setErr(e.message || 'Не удалось сохранить бота.')
@@ -140,18 +108,18 @@ export default function Bots({ back, push, openChat }: { back: () => void; push:
   }
 
   async function startBot(b: any) {
-    const existing = myBotChats.find((c: any) => c.botId === b.id)
-    if (existing) return openChat(existing.id)
     const chatId = await createChat({
       type: 'bot',
       botId: b.id,
       name: b.name,
       about: b.description || '',
       owner: b.owner,
-      members: [user.uid],
-      memberNames: { [user.uid]: profile?.name || '' },
+      members: { [user.uid]: profile?.name || '' },
     })
-    await sendMessage(chatId, { sender: 'bot', senderName: b.name, text: b.welcome || 'Привет!' })
+    await sendMessage(
+      { id: chatId, type: 'bot', name: b.name, members: { [user.uid]: profile?.name || '' } } as any,
+      { sender: 'bot', senderName: b.name, text: b.welcome || 'Привет!' }
+    )
     openChat(chatId)
   }
 
@@ -190,10 +158,10 @@ export default function Bots({ back, push, openChat }: { back: () => void; push:
             ))
           )}
 
-          {publicBots.filter((b) => b.owner !== user.uid).length > 0 ? (
+          {publicBots.length > 0 ? (
             <>
               <div className="section-row"><span>Публичные боты</span></div>
-              {publicBots.filter((b) => b.owner !== user.uid).map((b) => (
+              {publicBots.map((b) => (
                 <button className="row" key={b.id} onClick={() => startBot(b)}>
                   <Avatar name={b.name} emoji="🤖" size={44} seed={b.id} />
                   <div className="row-main">
@@ -206,9 +174,7 @@ export default function Bots({ back, push, openChat }: { back: () => void; push:
             </>
           ) : null}
 
-          <button className="btn btn-primary" onClick={() => { reset(); setView('builder') }}>
-            Создать бота
-          </button>
+          <button className="btn btn-primary" onClick={() => { reset(); setView('builder') }}>Создать бота</button>
         </div>
       </div>
     )
@@ -242,9 +208,9 @@ export default function Bots({ back, push, openChat }: { back: () => void; push:
             <div className="block-head">
               <span className="block-num">Блок {i + 1}</span>
               <div className="block-tools">
-                <button onClick={() => move(i, -1)} title="Выше"><Icon name="arrowUp" size={16} /></button>
-                <button onClick={() => move(i, 1)} title="Ниже"><Icon name="arrowDown" size={16} /></button>
-                <button onClick={() => setBlocks(blocks.filter((_, x) => x !== i))} title="Удалить"><Icon name="trash" size={16} /></button>
+                <button onClick={() => move(i, -1)}><Icon name="arrowUp" size={16} /></button>
+                <button onClick={() => move(i, 1)}><Icon name="arrowDown" size={16} /></button>
+                <button onClick={() => setBlocks(blocks.filter((_, x) => x !== i))}><Icon name="trash" size={16} /></button>
               </div>
             </div>
             <label className="field">
@@ -281,13 +247,13 @@ export default function Bots({ back, push, openChat }: { back: () => void; push:
 
         {err ? <div className="error">{err}</div> : null}
         {ok ? <div className="ok-box">{ok}</div> : null}
-        <button className="btn btn-ghost" disabled={busy} onClick={() => save(false)}>Сохранить черновик</button>
 
         <div className="start-dock">
           <button className="btn btn-primary btn-start" disabled={busy} onClick={() => save(true)}>
-            {busy ? <Spinner small /> : <><Icon name="play" size={18} /> Старт</>}
+            {busy ? <Spinner small /> : 'Старт'}
           </button>
-          <p className="hint">После «Старт» бот станет публичным. Люди найдут его в поиске по @username.</p>
+          <p className="hint">«Старт» публикует бота в поиске и открывает чат.</p>
+          <button className="btn btn-ghost" disabled={busy} onClick={() => save(false)}>Сохранить черновик</button>
         </div>
       </div>
     </div>

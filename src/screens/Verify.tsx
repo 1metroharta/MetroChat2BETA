@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
-import { doc, onSnapshot, setDoc } from 'firebase/firestore'
-import { db } from '../firebase'
 import { useApp } from '../context'
+import { setAt, sub } from '../rtdb'
 import { Badge, Icon, Spinner } from '../ui'
 
 const CATEGORIES = ['Блогер', 'Компания', 'Спортсмен', 'Музыкант', 'Актёр', 'Новости', 'Другое']
@@ -18,9 +17,8 @@ export default function Verify({ back }: { back: () => void }) {
 
   useEffect(() => {
     if (!user) return
-    const un = onSnapshot(doc(db, 'verifications', user.uid), (s) => setRequest(s.exists() ? s.data() : null))
-    return un
-  }, [user])
+    return sub('verifications/' + user.uid, setRequest)
+  }, [user?.uid])
 
   async function submit() {
     if (fullName.trim().length < 3 || reason.trim().length < 10) {
@@ -30,7 +28,7 @@ export default function Verify({ back }: { back: () => void }) {
     setBusy(true)
     setErr('')
     try {
-      await setDoc(doc(db, 'verifications', user.uid), {
+      await setAt('verifications/' + user.uid, {
         uid: user.uid,
         fullName: fullName.trim(),
         category,
@@ -38,7 +36,7 @@ export default function Verify({ back }: { back: () => void }) {
         reason: reason.trim(),
         username: profile?.username || '',
         status: 'pending',
-        createdAt: new Date(),
+        createdAt: Date.now(),
       })
     } catch (e: any) {
       setErr(e.message || 'Не удалось отправить заявку.')
@@ -69,7 +67,7 @@ export default function Verify({ back }: { back: () => void }) {
           <div className="ok-box">Ваш профиль подтверждён. Галочка активна.</div>
         ) : status === 'pending' ? (
           <div className="ok-box">
-            Заявка отправлена. Статус: <Badge tone="orange">на проверке</Badge> Ответ появится здесь.
+            Заявка отправлена. Статус: <Badge tone="orange">на проверке</Badge>
           </div>
         ) : status === 'rejected' ? (
           <div className="error">Заявку отклонили. Проверьте данные и отправьте снова.</div>

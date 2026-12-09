@@ -121,3 +121,22 @@ export function Badge({ children, tone = 'violet' }: { children: any; tone?: str
 export function StatusDot({ color = '#2ecc71' }: { color?: string }) {
   return <i className="status-dot" style={{ background: color }} />
 }
+
+/** Small floating message. Works without a provider. */
+export function useToast() {
+  return (msg: string) => {
+    let el = document.getElementById('mc-toast') as HTMLDivElement | null
+    if (!el) {
+      el = document.createElement('div')
+      el.id = 'mc-toast'
+      document.body.appendChild(el)
+    }
+    el.textContent = msg
+    el.className = 'toast-pop show'
+    const anyEl = el as any
+    clearTimeout(anyEl._t)
+    anyEl._t = setTimeout(() => {
+      el!.className = 'toast-pop'
+    }, 2400)
+  }
+}

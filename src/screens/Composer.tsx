@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useApp } from '../context'
-import { createChat, getOrCreateDM, searchUsers } from '../api'
-import { deviceContactsSupported, pickDeviceContacts, normalizeUsername } from '../lib'
+import { createChat, getOrCreateDM, searchUsers } from '../rtdb'
+import { deviceContactsSupported, pickDeviceContacts } from '../lib'
+import { normalizeUsername } from '../lib'
 import { Avatar, Icon, Sheet, Spinner, Empty } from '../ui'
 
 export default function Composer({
@@ -70,19 +71,18 @@ export default function Composer({
     if (name.trim().length < 2) return
     setBusy(true)
     try {
-      const ids = [user.uid, ...members.map((m) => m.uid)]
-      const names: any = { [user.uid]: profile.name }
-      members.forEach((m) => (names[m.uid] = m.name))
+      const membersMap: any = { [user.uid]: profile.name }
+      members.forEach((m) => (membersMap[m.uid] = m.name))
       const id = await createChat({
         type: kind,
         name: name.trim(),
-        members: Array.from(new Set(ids)),
-        memberNames: names,
+        members: membersMap,
         owner: user.uid,
-        admins: [user.uid],
+        admins: { [user.uid]: true },
         username: '',
         about: '',
         isPublic: kind === 'channel',
+        boosts: 0,
       })
       onClose()
       onOpenChat(id)
@@ -94,57 +94,38 @@ export default function Composer({
   async function loadContacts() {
     try {
       setContactError('')
-      const c = await pickDeviceContacts()
-      setContacts(c)
+      setContacts(await pickDeviceContacts())
     } catch (e: any) {
       setContactError(e.message || 'Не удалось получить контакты.')
     }
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title={view === 'menu' ? 'Создать' : view === 'find' ? 'Поиск по @username' : kind === 'group' ? 'Новая группа' : 'Новый канал'}>
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={view === 'menu' ? 'Создать' : view === 'find' ? 'Поиск по @username' : kind === 'group' ? 'Новая группа' : 'Новый канал'}
+    >
       {view === 'menu' && (
         <>
           <div className="composer-actions">
             <button className="composer-action" onClick={() => setView('find')}>
-              <span className="ca-icon" style={{ background: '#6c5ce7' }}>
-                <Icon name="search" size={22} />
-              </span>
+              <span className="ca-icon" style={{ background: '#0ea5e9' }}><Icon name="search" size={22} /></span>
               <span>Найти по @</span>
             </button>
-            <button
-              className="composer-action"
-              onClick={() => {
-                setKind('group')
-                setView('create')
-              }}
-            >
-              <span className="ca-icon" style={{ background: '#00b894' }}>
-                <Icon name="users" size={22} />
-              </span>
+            <button className="composer-action" onClick={() => { setKind('group'); setView('create') }}>
+              <span className="ca-icon" style={{ background: '#10b981' }}><Icon name="users" size={22} /></span>
               <span>Группа</span>
             </button>
-            <button
-              className="composer-action"
-              onClick={() => {
-                setKind('channel')
-                setView('create')
-              }}
-            >
-              <span className="ca-icon" style={{ background: '#0984e3' }}>
-                <Icon name="megaphone" size={22} />
-              </span>
+            <button className="composer-action" onClick={() => { setKind('channel'); setView('create') }}>
+              <span className="ca-icon" style={{ background: '#6366f1' }}><Icon name="megaphone" size={22} /></span>
               <span>Канал</span>
             </button>
           </div>
 
           <div className="section-row">
             <span>Контакты на устройстве</span>
-            {deviceContactsSupported() ? (
-              <button className="link" onClick={loadContacts}>
-                Загрузить
-              </button>
-            ) : null}
+            {deviceContactsSupported() ? <button className="link" onClick={loadContacts}>Загрузить</button> : null}
           </div>
           {contactError ? <div className="error">{contactError}</div> : null}
           {contacts.length === 0 ? (
@@ -179,11 +160,9 @@ export default function Composer({
           <div className="list">
             {results.map((u) => (
               <button className="row" key={u.uid} onClick={() => onOpenUser(u)}>
-                <Avatar name={u.name} src={u.photoURL} size={44} />
+                <Avatar name={u.name} src={u.photoURL} size={44} seed={u.uid} />
                 <div className="row-main">
-                  <div className="row-title">
-                    {u.name} {u.verified ? <span className="verified">✓</span> : null}
-                  </div>
+                  <div className="row-title">{u.name} {u.verified ? <span className="verified">✓</span> : null}</div>
                   <div className="row-sub">@{u.username}</div>
                 </div>
                 <span className="link">Открыть</span>
@@ -192,9 +171,7 @@ export default function Composer({
           </div>
           {q && !busy && results.length === 0 ? <Empty emoji="🔍" title="Никого не нашли" sub="Проверьте @username." /> : null}
           {!q ? <p className="hint">Введите ник без @. Например: nickname</p> : null}
-          <button className="btn btn-ghost" onClick={() => setView('menu')}>
-            Назад
-          </button>
+          <button className="btn btn-ghost" onClick={() => setView('menu')}>Назад</button>
         </>
       )}
 
@@ -228,7 +205,7 @@ export default function Composer({
                   setQ('')
                 }}
               >
-                <Avatar name={u.name} src={u.photoURL} size={42} />
+                <Avatar name={u.name} src={u.photoURL} size={42} seed={u.uid} />
                 <div className="row-main">
                   <div className="row-title">{u.name}</div>
                   <div className="row-sub">@{u.username}</div>
@@ -240,9 +217,7 @@ export default function Composer({
           <button className="btn btn-primary" disabled={busy || name.trim().length < 2} onClick={create}>
             {busy ? <Spinner small /> : kind === 'group' ? 'Создать группу' : 'Создать канал'}
           </button>
-          <button className="btn btn-ghost" onClick={() => setView('menu')}>
-            Назад
-          </button>
+          <button className="btn btn-ghost" onClick={() => setView('menu')}>Назад</button>
         </>
       )}
     </Sheet>

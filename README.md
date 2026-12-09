@@ -1,163 +1,146 @@
-# MetroChat 2 Beta
+# MetroChat Beta — metrochat-2
 
-Мессенджер на React + Vite + Firebase: личные чаты, группы, каналы, боты, Metro AI, подарки и верификация.
+React 18 + Vite + TypeScript. Данные и авторизация — **Firebase Auth + Realtime Database**.
+Firestore и Storage больше не используются.
 
-## Возможности
+## Что нужно сделать один раз (5 минут)
 
-- **Личные сообщения**: круглая кнопка с карандашом открывает меню: поиск по `@username`, новая группа, новый канал, контакты на устройстве.
-- **Главный экран**: аватар, имя, `@username`, статус справа от имени (50 вариантов), поиск по людям и ботам, список чатов.
-- **Нижняя панель**: «Чаты», «Группы», «Ещё», «Настройки» — скруглённая, с анимированной пилюлей.
-- **Ещё**: Metro AI, Подарки, Боты, Каналы, Верификация.
-- **Metro AI**: бесплатная нейросеть Pollinations (без ключа), история чата хранится в Firestore.
-- **Подарки**: баланс «умов», ежедневные 5 заданий по 25 умов, проверка возраста по фото нейросетью (face-api, локально в браузере), продажа с комиссией 0/10/30%, крафт 2 → 1 с доплатой или возвратом, магазин из 50 подарков, «Подарить подарок».
-- **Боты**: GUI-конструктор блоков «когда пишут → отвечай», свой `@username`, кнопка «Старт» публикует бота в поиск.
-- **Каналы**: создание, посты только для админов, подписчики, статистика, владелец и админы.
-- **Верификация**: заявка с категорией и обоснованием.
+1. **Вход по e-mail и паролю.** Firebase Console → Authentication → Sign-in method → Email/Password → Enable.
+   *Проверено 9 декабря: вход уже включён, регистрация через API проходит.*
+2. **Realtime Database.** Firebase Console → Realtime Database → Create database → регион `us-central1` → режим «locked».
+   База уже существует (`https://metrochat-2-default-rtdb.firebaseio.com`).
+3. **Правила.** Откройте вкладку **Rules**, удалите всё и вставьте JSON ниже, затем **Publish**.
+
+Пока правила не вставлены, база закрыта и приложение покажет «Нет доступа к базе».
+Именно поэтому раньше появлялась ошибка `Missing or insufficient permissions`.
+
+## Правила Realtime Database (скопируйте в консоль)
+
+```json
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "users": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "secrets": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "usernames": {
+      ".read": "auth != null",
+      "$name": {
+        ".write": "auth != null && (!data.exists() || data.val() === auth.uid)"
+      }
+    },
+
+    "userChats": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$chatId": {
+          ".write": "auth != null && (auth.uid === $uid || root.child('chats').child($chatId).child('members').child(auth.uid).exists())"
+        }
+      }
+    },
+
+    "chats": {
+      "$chatId": {
+        ".read": "auth != null && (data.child('members').child(auth.uid).exists() || data.child('type').val() === 'channel' || data.child('type').val() === 'ai')",
+        ".write": "auth != null && (!data.exists() || data.child('members').child(auth.uid).exists() || data.child('owner').val() === auth.uid || data.child('type').val() === 'channel')",
+
+        "messages": {
+          ".read": "auth != null && (root.child('chats').child($chatId).child('members').child(auth.uid).exists() || root.child('chats').child($chatId).child('type').val() === 'channel')",
+          "$msgId": {
+            ".write": "auth != null && (root.child('chats').child($chatId).child('members').child(auth.uid).exists() || root.child('chats').child($chatId).child('type').val() === 'channel')"
+          }
+        },
+
+        "reactions": { ".read": "auth != null", ".write": "auth != null" },
+        "typing": { ".read": "auth != null", ".write": "auth != null" }
+      }
+    },
+
+    "publicChannels": { ".read": "auth != null", "$chatId": { ".write": "auth != null" } },
+    "bots": {
+      ".read": "auth != null",
+      "$botId": { ".write": "auth != null && (!data.exists() || data.child('owner').val() === auth.uid)" }
+    },
+    "gifts": { ".read": "auth != null", ".write": "auth != null" },
+    "transactions": { ".read": "auth != null", ".write": "auth != null" },
+    "stories": { ".read": "auth != null", ".write": "auth != null" },
+
+    "folders": {
+      "$uid": { ".read": "auth != null && auth.uid === $uid", ".write": "auth != null && auth.uid === $uid" }
+    },
+    "settings": {
+      "$uid": { ".read": "auth != null && auth.uid === $uid", ".write": "auth != null && auth.uid === $uid" }
+    },
+    "sessions": {
+      "$uid": { ".read": "auth != null && auth.uid === $uid", ".write": "auth != null && auth.uid === $uid" }
+    },
+    "verifications": {
+      "$uid": { ".read": "auth != null && auth.uid === $uid", ".write": "auth != null && auth.uid === $uid" }
+    },
+    "approvals": {
+      "$code": { ".read": "auth != null", ".write": "auth != null" }
+    }
+  }
+}
+```
+
+Тот же файл лежит в репозитории: `database.rules.json`.
 
 ## Запуск
 
 ```bash
 npm install
-npm run dev
+npm run dev     # разработка
+npm run build   # сборка в dist
 ```
 
-Сборка: `npm run build`.
+## Что есть в обновлении 1.1
 
-## Firebase
+- Вход: приветственный экран с живым градиентом, регистрация (почта, пароль, согласие), письмо-подтверждение,
+  кнопка «Перейти в почту» (Gmail, Яндекс, Mail.ru, Outlook, iCloud, Yahoo, Rambler).
+- Настройка аккаунта: 3 экрана + экран уведомлений/PWA/2FA и финал с салютом.
+  Дата рождения открывает виджет «Знали ли вы?»: дни до дня рождения, знак зодиака, факт дня.
+- Оформление: тёмная тема, 8 цветовых тем, иконка приложения, жидкое стекло, 6 фонов чатов.
+- Уведомления и звук: разрешение, громкость общая и по типам чатов, тихие часы, вибрация.
+- Папки чатов: до 20 папок, чаты раскладываются по папкам.
+- Безопасность: 2FA по приложению-аутентификатору (QR + резервные коды), вход по лицу/отпечатку через WebAuthn,
+  сеансы устройства, вход с компьютера через подтверждение на телефоне (код из двух цифр).
+- Конфиденциальность: «печатает», прочтение, «был(а)», звонки, подарки, поиск по нику, пересылка, экспорт данных.
+- Чаты: реакции, фото, опросы, погода (Open-Meteo), таблицы, отложенные и повторяющиеся сообщения, фоны.
+- Каналы: комментарии, лайки, бусты, статистика, админы.
+- Истории: фото, видео, музыка, фон, просмотры, комментарии, срок 24 часа.
 
-Проект: `metrochat-2` (конфиг в `src/firebase.ts`).
+## Что проверено
 
-1. Включите **Authentication → Sign-in method → Email/Password**.
-2. Создайте **Firestore Database** (production mode).
-3. Включите **Storage** (нужен для фото профиля).
-4. Задеплойте правила:
+- `npm run build` проходит.
+- Регистрация через REST API Firebase: 200 (вход по e-mail включён).
+- База `metrochat-2-default-rtdb` отвечает; сейчас она закрыта правилами (401).
+- Экраны проверены в браузере на тестовых данных: приветствие, главный экран, чат с реакциями и опросом,
+  настройки, оформление, безопасность, подарки, «Ещё».
 
-```bash
-npm i -g firebase-tools
-firebase login
-firebase use metrochat-2
-firebase deploy --only firestore:rules,storage
-```
+## Ограничения
 
-Правила лежат в `firestore.rules` и `storage.rules`. Ниже — их полный текст.
+- Правила нельзя загрузить из этого окружения (нужен вход в Google). Их нужно вставить в консоль вручную.
+- Отложенные сообщения отправляются, пока приложение открыто. Для работы при закрытом приложении нужен сервер.
+- Фото профиля и истории хранятся как сжатые картинки в базе (без Storage).
+- Баланс «умов» считается на клиенте — для Beta это допустимо, для продакшена нужен сервер.
+- Письмо подтверждения — это ссылка Firebase, а не код из 6 цифр. Код требует серверной отправки.
 
-### firestore.rules
+## Перенос из другого проекта
 
-```
-rules_version = '2';
-
-service cloud.firestore {
-  match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
-
-    match /users/{uid} {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.auth.uid == uid
-        && request.resource.data.username is string
-        && request.resource.data.name is string;
-      allow update: if signedIn() && request.auth.uid == uid;
-      allow delete: if false;
-    }
-
-    match /usernames/{username} {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
-      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
-      allow update: if false;
-    }
-
-    match /chats/{chatId} {
-      allow read: if signedIn();
-      allow create: if signedIn()
-        && request.auth.uid in request.resource.data.members
-        && request.resource.data.type in ['dm', 'group', 'channel', 'bot', 'ai'];
-      allow update: if signedIn() && (
-        request.auth.uid in resource.data.members
-        || (
-          resource.data.type == 'channel'
-          && resource.data.get('isPublic', false) == true
-          && request.auth.uid in request.resource.data.members
-        )
-      );
-      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
-
-      match /messages/{messageId} {
-        function member() {
-          return signedIn()
-            && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members;
-        }
-        function isChannel() {
-          return signedIn()
-            && get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'channel';
-        }
-        allow read: if member() || isChannel();
-        allow create: if member()
-          && (request.resource.data.sender == request.auth.uid
-              || request.resource.data.sender in ['ai', 'bot']);
-        allow update, delete: if signedIn() && resource.data.sender == request.auth.uid;
-      }
-    }
-
-    match /bots/{botId} {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
-      allow update, delete: if signedIn() && resource.data.owner == request.auth.uid;
-    }
-
-    match /gifts/{giftId} {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid;
-      allow update, delete: if signedIn() && resource.data.owner == request.auth.uid;
-    }
-
-    match /verifications/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || request.auth.token.admin == true);
-      allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.uid == request.auth.uid;
-      allow delete: if false;
-    }
-  }
-}
-```
-
-### storage.rules
-
-```
-rules_version = '2';
-
-service firebase.storage {
-  match /b/{bucket}/o {
-    match /avatars/{fileName} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null
-        && request.resource.size < 5 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*')
-        && fileName.matches(request.auth.uid + '_.*');
-    }
-    match /{allPaths=**} {
-      allow read, write: if false;
-    }
-  }
-}
-```
-
-## Metro AI
-
-Используется бесплатный API Pollinations (`text.pollinations.ai`), ключ не нужен. Проверка возраста работает локально через `@vladmandic/face-api`.
-
-Ограничение бесплатного тарифа Pollinations: примерно 1 запрос в 45 секунд и 100 ответов в день на IP. Если нужен свой лимит, получите ключ на enter.pollinations.ai и задайте `VITE_POLLINATIONS_MODEL` (или подставьте свой прокси) в `src/lib.ts`.
-
-## Структура
-
-```
-src/
-  firebase.ts        конфиг Firebase
-  api.ts             операции Firestore
-  lib.ts             утилиты, Pollinations AI, проверка возраста
-  data.ts            50 статусов, 50 подарков, ежедневные задания
-  screens/           Auth, Home, Chat, Composer, More, Gifts, Bots, Channels, Profile, Verify
-  styles.css         оформление
-firestore.rules      правила Firestore
-storage.rules        правила Storage
-firebase.json        конфиг Firebase CLI
-```
+Да. Realtime Database переносится экспортом JSON: старый проект → Realtime Database → ⋮ → Export JSON,
+новый проект → ⋮ → Import JSON. Аккаунты Auth переносятся через `firebase auth:export` / `auth:import`
+(нужен вход в Firebase CLI) — либо пользователи просто регистрируются заново.

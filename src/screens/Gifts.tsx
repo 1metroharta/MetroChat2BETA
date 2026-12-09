@@ -1,195 +1,166 @@
 import { useEffect, useMemo, useState } from 'react'
-import { collection, deleteDoc, doc, getDocs, onSnapshot, query, setDoc, updateDoc, where, increment } from 'firebase/firestore'
-import { db } from '../firebase'
 import { useApp } from '../context'
-import { GIFTS, dailyTasks, todayKey, giftById } from '../data'
-import { estimateAge, cx, fileToDataUrl } from '../lib'
-import { searchUsers } from '../api'
-import { Avatar, Badge, Empty, Icon, Sheet, Spinner } from '../ui'
+import { GIFTS, giftById, dailyTasks, todayKey } from '../data'
+import { estimateAge } from '../lib'
+import { pushAt, saveProfile, setAt, sub, updateAt, val } from '../rtdb'
+import { Avatar, Badge, Icon, Sheet, Spinner, useToast } from '../ui'
 
-function weekKey(d = new Date()) {
-  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
-  const day = (t.getUTCDay() + 6) % 7
-  t.setUTCDate(t.getUTCDate() - day)
-  return t.toISOString().slice(0, 10)
+type Tab = 'shop' | 'mine' | 'earn' | 'craft'
+
+const RARITY_NAME: Record<string, string> = {
+  common: 'обычный',
+  rare: 'редкий',
+  epic: 'эпический',
+  legendary: 'легендарный',
 }
-
-const commissionFor = (count: number) => (count === 0 ? 0 : count < 9 ? 0.1 : 0.3)
 
 export default function Gifts({ back }: { back: () => void }) {
   const { user, profile } = useApp()
-  const [mine, setMine] = useState<any[]>([])
-  const [sheet, setSheet] = useState<'' | 'earn' | 'craft' | 'gift'>('')
+  const toast = useToast()
+  const [tab, setTab] = useState<Tab>('shop')
+  const [allGifts, setAllGifts] = useState<any[]>([])
   const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
-
-  // earn state
-  const [ageBusy, setAgeBusy] = useState(false)
-  const [photo, setPhoto] = useState('')
-  const [detected, setDetected] = useState<number | null>(null)
-  const tasks = useMemo(() => (user ? dailyTasks(user.uid) : []), [user])
-
-  // craft state
-  const [pick, setPick] = useState<string[]>([])
-  const [target, setTarget] = useState<string>('')
-
-  // gift state
-  const [recipientQ, setRecipientQ] = useState('')
-  const [recipients, setRecipients] = useState<any[]>([])
-  const [sendGiftId, setSendGiftId] = useState('')
-  const [recipient, setRecipient] = useState<any>(null)
+  const [ok, setOk] = useState('')
+  const [photos, setPhotos] = useState<File[]>([])
+  const [age, setAge] = useState<number | null>(null)
+  const [craftA, setCraftA] = useState('')
+  const [craftB, setCraftB] = useState('')
+  const [giveFor, setGiveFor] = useState<any>(null)
+  const [username, setUsername] = useState('')
 
   useEffect(() => {
     if (!user) return
-    const un = onSnapshot(query(collection(db, 'gifts'), where('owner', '==', user.uid)), (s) =>
-      setMine(s.docs.map((d) => ({ docId: d.id, ...d.data() })))
-    )
-    return un
-  }, [user])
-
-  useEffect(() => {
-    if (!recipientQ.trim()) {
-      setRecipients([])
-      return
-    }
-    const t = setTimeout(async () => {
-      try {
-        const r = await searchUsers(recipientQ)
-        setRecipients(r.filter((u: any) => u.uid !== user.uid))
-      } catch {
-        setRecipients([])
-      }
-    }, 320)
-    return () => clearTimeout(t)
-  }, [recipientQ])
-
-  const daily = profile?.daily?.date === todayKey() ? profile.daily.done || [] : []
-  const ageVerified = profile?.ageVerified
-
-  function flash(t: string) {
-    setMsg(t)
-    setErr('')
-    setTimeout(() => setMsg(''), 3500)
-  }
-  function fail(t: string) {
-    setErr(t)
-    setTimeout(() => setErr(''), 4000)
-  }
-
-  async function addGift(giftId: string, ownerUid: string, from?: string) {
-    await setDoc(doc(collection(db, 'gifts')), {
-      giftId,
-      owner: ownerUid,
-      createdBy: user.uid,
-      from: from || user.uid,
-      createdAt: new Date(),
+    return sub('gifts', (v) => {
+      const list = Object.values(v || {}) as any[]
+      setAllGifts(list)
     })
-  }
+  }, [user?.uid])
 
-  async function checkAge(file: File) {
-    setAgeBusy(true)
-    setErr('')
-    try {
-      const data = await fileToDataUrl(file)
-      setPhoto(data)
-      const age = await estimateAge(file)
-      setDetected(age)
-      await updateDoc(doc(db, 'users', user.uid), { ageVerified: { age, at: new Date().toISOString() } })
-    } catch (e: any) {
-      fail(e.message || 'Не удалось проверить возраст. Попробуйте другое фото.')
-    } finally {
-      setAgeBusy(false)
-    }
-  }
+  const minds = profile?.minds ?? 0
+  const mine = useMemo(() => allGifts.filter((g) => g.owner === user?.uid), [allGifts, user?.uid])
+  const tasks = useMemo(() => dailyTasks(user?.uid || 'x'), [user?.uid])
+  const doneMap = profile?.daily?.date === todayKey() ? profile.daily?.done || {} : {}
+  const earnedToday = Object.keys(doneMap).length
 
-  async function claim(taskId: string) {
-    if (daily.includes(taskId)) return
-    const done = [...daily, taskId]
-    await updateDoc(doc(db, 'users', user.uid), {
-      minds: increment(25),
-      daily: { date: todayKey(), done },
-    })
-    flash('+25 умов')
-  }
+  const weekStart = Date.now() - 7 * 86400000
+  const soldThisWeek = allGifts.filter((g) => g.soldBy === user?.uid && (g.soldAt || 0) > weekStart).length
+  const soldTotal = allGifts.filter((g) => g.soldBy === user?.uid).length
+  const commission = soldThisWeek === 0 ? 0 : soldTotal >= 10 ? 30 : 10
 
-  async function buy(giftId: string) {
-    const g = giftById(giftId)!
-    if ((profile?.minds || 0) < g.price) return fail('Не хватает умов. Выполните задания.')
+  async function buy(gift: any, targetUid?: string, targetName?: string) {
+    if (minds < gift.price) return toast('Не хватает умов. Заработайте их в разделе «Заработать».')
     setBusy(true)
     try {
-      await updateDoc(doc(db, 'users', user.uid), { minds: increment(-g.price) })
-      await addGift(giftId, user.uid)
-      flash(`Куплено: ${g.emoji} ${g.name}`)
-    } catch (e: any) {
-      fail(e.message || 'Не удалось купить подарок.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const sales = profile?.sales?.week === weekKey() ? profile.sales.count || 0 : 0
-  const sellRate = commissionFor(sales)
-
-  async function sell(docId: string, giftId: string) {
-    const g = giftById(giftId)!
-    const fee = Math.round(g.price * sellRate)
-    setBusy(true)
-    try {
-      await deleteDoc(doc(db, 'gifts', docId))
-      await updateDoc(doc(db, 'users', user.uid), {
-        minds: increment(g.price - fee),
-        sales: { week: weekKey(), count: sales + 1 },
+      const to = targetUid || user.uid
+      await saveProfile(user.uid, { minds: minds - gift.price })
+      await pushAt('gifts', {
+        giftId: gift.id,
+        owner: to,
+        toName: targetName || profile?.name || '',
+        from: user.uid,
+        fromName: profile?.name || 'Друг',
+        at: Date.now(),
       })
-      flash(`Продано за ${g.price - fee} умов (комиссия ${Math.round(sellRate * 100)}%)`)
+      await pushAt('transactions', { uid: to, kind: 'gift_in', giftId: gift.id, from: user.uid, at: Date.now() })
+      setOk(`Подарок «${gift.name}» отправлен!`)
+      setGiveFor(null)
+      setUsername('')
+      toast('Подарок отправлен')
     } catch (e: any) {
-      fail(e.message || 'Не удалось продать подарок.')
+      setErr(e.message || 'Не удалось купить подарок')
     } finally {
       setBusy(false)
     }
   }
 
-  const sum = pick.reduce((a, id) => a + (giftById(mine.find((m) => m.docId === id)?.giftId || '')?.price || 0), 0)
-  const targetGift = target ? giftById(target) : null
-  const delta = targetGift ? targetGift.price - sum : 0
+  async function sell(g: any) {
+    const gift = giftById(g.giftId)
+    if (!gift) return
+    setBusy(true)
+    try {
+      const price = Math.round(gift.price * 0.8)
+      const cut = Math.round(price * (commission / 100))
+      await saveProfile(user.uid, { minds: minds + price - cut })
+      await updateAt('gifts/' + g.id, { owner: 'market', soldBy: user.uid, soldAt: Date.now(), soldPrice: price })
+      setOk(`Подарок продан за ${price} ✦. Комиссия ${commission}% = ${cut} ✦.`)
+    } catch (e: any) {
+      setErr(e.message || 'Не удалось продать')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function craft() {
-    if (pick.length !== 2 || !targetGift) return
-    if (delta > 0 && (profile?.minds || 0) < delta) return fail('Не хватает умов для доплаты.')
+    if (!craftA || !craftB) return toast('Выберите два подарка')
+    const a = mine.find((g) => g.id === craftA)
+    const b = mine.find((g) => g.id === craftB)
+    const ga = giftById(a?.giftId)
+    const gb = giftById(b?.giftId)
+    if (!ga || !gb) return
+    const value = Math.round((ga.price + gb.price) / 2)
+    const result = GIFTS.reduce((best, g) => (Math.abs(g.price - value) < Math.abs(best.price - value) ? g : best), GIFTS[0])
     setBusy(true)
     try {
-      for (const docId of pick) await deleteDoc(doc(db, 'gifts', docId))
-      await addGift(targetGift.id, user.uid)
-      await updateDoc(doc(db, 'users', user.uid), { minds: increment(-delta) })
-      flash(delta === 0 ? 'Готово! Новый подарок без комиссии.' : delta > 0 ? `Готово! Доплата ${delta} умов.` : `Готово! Возврат ${-delta} умов.`)
-      setPick([])
-      setTarget('')
-      setSheet('')
-    } catch (e: any) {
-      fail(e.message || 'Крафт не удался.')
+      await updateAt('gifts/' + craftA, null)
+      await updateAt('gifts/' + craftB, null)
+      await pushAt('gifts', {
+        giftId: result.id,
+        owner: user.uid,
+        from: 'craft',
+        fromName: 'Крафт',
+        at: Date.now(),
+      })
+      setOk(`Крафт удался: «${result.emoji} ${result.name}». Комиссия 0%.`)
+      setCraftA('')
+      setCraftB('')
     } finally {
       setBusy(false)
     }
   }
 
-  async function giveGift() {
-    if (!recipient || !sendGiftId) return
-    const row = mine.find((m) => m.docId === sendGiftId)
-    if (!row) return
+  async function verifyAge() {
+    if (!photos.length) return toast('Загрузите фото лицом к камере')
     setBusy(true)
+    setErr('')
     try {
-      await deleteDoc(doc(db, 'gifts', row.docId))
-      await addGift(row.giftId, recipient.uid, user.uid)
-      flash(`Подарок отправлен: ${recipient.name}`)
-      setSheet('')
-      setSendGiftId('')
-      setRecipient(null)
-      setRecipientQ('')
+      const years = await estimateAge(photos[0])
+      setAge(years)
+      if (years < 18) {
+        setErr(`Нейросеть оценила возраст как ${years}. Задания доступны с 18 лет.`)
+      } else {
+        await saveProfile(user.uid, { ageVerified: { age: years, at: Date.now() }, ageV: true })
+        setOk(`Возраст подтверждён: ${years} лет. Можно выполнять задания.`)
+      }
     } catch (e: any) {
-      fail(e.message || 'Не удалось подарить подарок.')
+      setErr(e.message || 'Не удалось проверить фото')
     } finally {
       setBusy(false)
     }
+  }
+
+  async function doTask(t: any) {
+    if (!profile?.ageVerified) return toast('Сначала подтвердите возраст по фото')
+    if (earnedToday >= 5) return toast('5 заданий в день — это максимум')
+    if (doneMap[t.id]) return
+    setBusy(true)
+    try {
+      const done = { ...doneMap, [t.id]: true }
+      await saveProfile(user.uid, {
+        minds: minds + t.reward,
+        daily: { date: todayKey(), done },
+      })
+      toast(`+${t.reward} умов`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function giveByUsername() {
+    const uid = (await val('usernames/' + username.replace(/^@/, '').toLowerCase())) as string
+    if (!uid) return setErr('Пользователь с таким @ником не найден.')
+    if (!giveFor) return
+    await buy(giveFor, uid, username)
   }
 
   return (
@@ -197,209 +168,202 @@ export default function Gifts({ back }: { back: () => void }) {
       <header className="sub-header">
         <button className="icon-btn" onClick={back}><Icon name="back" size={22} /></button>
         <h1>Подарки</h1>
-        <span style={{ width: 40 }} />
+        <span className="minds-pill">✦ {minds}</span>
       </header>
 
       <div className="screen-body">
         <div className="balance-card">
           <div className="balance-label">Баланс умов</div>
-          <div className="balance-value">
-            <span>✦</span> {profile?.minds ?? 0}
-          </div>
+          <div className="balance-value">{minds} <span>✦</span></div>
           <div className="balance-actions">
-            <button onClick={() => setSheet('earn')}>Заработать</button>
-            <button onClick={() => setSheet('craft')}>Крафт</button>
-            <button onClick={() => setSheet('gift')}>Подарить</button>
+            <button onClick={() => setTab('earn')}>Заработать</button>
+            <button onClick={() => setTab('mine')}>Мои подарки</button>
+            <button onClick={() => setTab('craft')}>Крафт</button>
           </div>
         </div>
 
-        {msg ? <div className="toast ok">{msg}</div> : null}
-        {err ? <div className="toast bad">{err}</div> : null}
-
-        <div className="section-row">
-          <span>Мои подарки · {mine.length}</span>
-          <button className="link" onClick={() => setSheet('gift')}>Подарить</button>
-        </div>
-        {mine.length === 0 ? (
-          <p className="hint">Пока пусто. Купите подарок ниже или выполните задания.</p>
-        ) : (
-          <div className="gift-grid small">
-            {mine.map((g) => {
-              const gift = giftById(g.giftId)
-              if (!gift) return null
-              return (
-                <button
-                  className="gift-card"
-                  key={g.docId}
-                  onClick={() => {
-                    if (confirm(`Продать «${gift.name}» за ${gift.price} умов? Комиссия ${Math.round(sellRate * 100)}%.`))
-                      sell(g.docId, g.giftId)
-                  }}
-                >
-                  <span className="gift-emoji">{gift.emoji}</span>
-                  <span className="gift-name">{gift.name}</span>
-                  <span className="gift-price">{gift.price} ✦</span>
-                </button>
-              )
-            })}
-          </div>
-        )}
-        <p className="hint">
-          Продажа: комиссия 0% за первую сделку недели, 10% до 9 сделок, 30% с 10-й. Нажмите на подарок, чтобы продать.
-        </p>
-
-        <div className="section-row">
-          <span>Магазин · 50 подарков</span>
-          <Badge tone="pink">комиссия при покупке 0%</Badge>
-        </div>
-        <div className="gift-grid">
-          {GIFTS.map((g) => (
-            <button className={cx('gift-card', 'r-' + g.rarity)} key={g.id} disabled={busy} onClick={() => buy(g.id)}>
-              <span className="gift-emoji">{g.emoji}</span>
-              <span className="gift-name">{g.name}</span>
-              <span className="gift-price">{g.price} ✦</span>
-            </button>
+        <div className="tabs-row">
+          {([
+            ['shop', 'Магазин'],
+            ['mine', 'Мои'],
+            ['earn', 'Заработать'],
+            ['craft', 'Крафт'],
+          ] as [Tab, string][]).map(([k, label]) => (
+            <button key={k} className={tab === k ? 'tab-btn on' : 'tab-btn'} onClick={() => setTab(k)}>{label}</button>
           ))}
         </div>
-      </div>
 
-      {/* EARN */}
-      <Sheet open={sheet === 'earn'} onClose={() => setSheet('')} title="Заработать умы">
-        {!ageVerified ? (
-          <>
-            <p className="hint">
-              Один раз укажите возраст. Нейросеть проверит лицо на фото прямо на устройстве. Фото не отправляется на сервер.
-            </p>
-            <label className="upload-photo">
-              {photo ? <img src={photo} alt="" /> : <span className="upload-ph"><Icon name="camera" size={26} /> Сделать или выбрать фото</span>}
-              <input
-                type="file"
-                accept="image/*"
-                capture="user"
-                onChange={(e) => e.target.files?.[0] && checkAge(e.target.files[0])}
-              />
-            </label>
-            {ageBusy ? <div className="center"><Spinner /> Проверяем лицо…</div> : null}
-            {detected != null ? (
-              detected < 13 ? (
-                <div className="error">Возраст: {detected}. MetroChat доступен с 13 лет.</div>
-              ) : (
-                <div className="ok-box">Возраст: {detected}. Проверка пройдена. Теперь берите задания.</div>
-              )
-            ) : null}
-          </>
-        ) : (
-          <>
-            <div className="ok-box">Возраст проверен: {ageVerified.age}. Задания обновляются каждый день.</div>
-            <div className="task-list">
-              {tasks.map((t) => {
-                const done = daily.includes(t.id)
-                return (
-                  <div className={cx('task', done && 'done')} key={t.id}>
-                    <div className="task-main">
-                      <div className="row-title">{t.subject}</div>
-                      <div className="row-sub">{t.title}</div>
-                    </div>
-                    <button className={done ? 'btn btn-done' : 'btn btn-small'} disabled={done} onClick={() => claim(t.id)}>
-                      {done ? '✓' : `+${t.reward}`}
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-            <p className="hint">Выполнено {daily.length} из 5. За предмет — 25 умов.</p>
-          </>
-        )}
-      </Sheet>
+        {ok ? <div className="ok-box">{ok}</div> : null}
+        {err ? <div className="error">{err}</div> : null}
 
-      {/* CRAFT */}
-      <Sheet open={sheet === 'craft'} onClose={() => setSheet('')} title="Крафт подарков">
-        <p className="hint">Выберите 2 подарка и новый подарок из магазина. Комиссия 0%. Разницу можно доплатить или вернуть.</p>
-        <div className="section-row"><span>1. Два ваших подарка</span><span>{pick.length}/2</span></div>
-        <div className="gift-grid small">
-          {mine.map((g) => {
-            const gift = giftById(g.giftId)
-            if (!gift) return null
-            const on = pick.includes(g.docId)
-            return (
-              <button
-                className={cx('gift-card', on && 'picked')}
-                key={g.docId}
-                onClick={() =>
-                  setPick(on ? pick.filter((x) => x !== g.docId) : pick.length < 2 ? [...pick, g.docId] : pick)
-                }
-              >
-                <span className="gift-emoji">{gift.emoji}</span>
-                <span className="gift-name">{gift.name}</span>
-                <span className="gift-price">{gift.price} ✦</span>
-              </button>
-            )
-          })}
-        </div>
-        {pick.length === 2 ? (
+        {tab === 'shop' && (
           <>
-            <div className="section-row"><span>2. Новый подарок</span><span>Сумма: {sum} ✦</span></div>
-            <div className="gift-grid small">
+            <p className="hint">50 подарков. Цена растёт вместе с редкостью. Нажмите на подарок, чтобы купить или подарить.</p>
+            <div className="gift-grid">
               {GIFTS.map((g) => (
-                <button
-                  className={cx('gift-card', target === g.id && 'picked')}
-                  key={g.id}
-                  onClick={() => setTarget(g.id)}
-                >
+                <button className={'gift-card r-' + g.rarity} key={g.id} onClick={() => setGiveFor(g)}>
                   <span className="gift-emoji">{g.emoji}</span>
                   <span className="gift-name">{g.name}</span>
                   <span className="gift-price">{g.price} ✦</span>
+                  <small className="gift-rar">{RARITY_NAME[g.rarity]}</small>
                 </button>
               ))}
             </div>
           </>
-        ) : null}
-        {targetGift ? (
-          <div className="craft-summary">
-            {delta > 0 ? `Доплата: ${delta} умов` : delta < 0 ? `Возврат: ${-delta} умов` : 'Ровно, без доплаты'}
-          </div>
-        ) : null}
-        <button className="btn btn-primary" disabled={pick.length !== 2 || !target || busy} onClick={craft}>
-          {busy ? <Spinner small /> : 'Скрафтить (0% комиссии)'}
-        </button>
-      </Sheet>
+        )}
 
-      {/* GIFT TO FRIEND */}
-      <Sheet open={sheet === 'gift'} onClose={() => setSheet('')} title="Подарить подарок">
-        <label className="field">
-          <span className="field-label">Получатель (@username)</span>
-          <input value={recipient?.name || recipientQ} onChange={(e) => { setRecipient(null); setRecipientQ(e.target.value) }} placeholder="username" />
-        </label>
-        {!recipient && recipients.map((u) => (
-          <button className="row" key={u.uid} onClick={() => { setRecipient(u); setRecipientQ('') }}>
-            <Avatar name={u.name} src={u.photoURL} size={38} />
-            <div className="row-main">
-              <div className="row-title">{u.name}</div>
-              <div className="row-sub">@{u.username}</div>
+        {tab === 'mine' && (
+          <>
+            <p className="hint">
+              Комиссия при продаже: сейчас <b>{commission}%</b>. Первая продажа за неделю — 0%, потом 10%, с десятой — 30%.
+            </p>
+            {mine.length === 0 ? <p className="hint">Подарков нет. Купите первый в магазине.</p> : null}
+            <div className="gift-grid">
+              {mine.map((g) => {
+                const gift = giftById(g.giftId)
+                if (!gift) return null
+                return (
+                  <div className="gift-card r-" key={g.id}>
+                    <span className="gift-emoji">{gift.emoji}</span>
+                    <span className="gift-name">{gift.name}</span>
+                    <button className="btn btn-small" onClick={() => sell(g)}>Продать</button>
+                  </div>
+                )
+              })}
             </div>
-          </button>
-        ))}
-        <div className="section-row"><span>Выберите подарок</span></div>
-        <div className="gift-grid small">
-          {mine.map((g) => {
-            const gift = giftById(g.giftId)
-            if (!gift) return null
-            return (
-              <button
-                className={cx('gift-card', sendGiftId === g.docId && 'picked')}
-                key={g.docId}
-                onClick={() => setSendGiftId(g.docId)}
-              >
-                <span className="gift-emoji">{gift.emoji}</span>
-                <span className="gift-name">{gift.name}</span>
+          </>
+        )}
+
+        {tab === 'earn' && (
+          <>
+            <div className="earn-card">
+              <div className="earn-ico">🪪</div>
+              <div className="row-main">
+                <b>Проверка возраста</b>
+                <small>
+                  {profile?.ageVerified
+                    ? `Подтверждено: ${profile.ageVerified.age} лет`
+                    : 'Один раз. Нейросеть проверит лицо на фото.'}
+                </small>
+              </div>
+              <label className="btn btn-primary btn-small">
+                {busy ? <Spinner small /> : profile?.ageVerified ? 'Готово' : 'Фото'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (!f) return
+                    setPhotos([f])
+                    setAge(null)
+                  }}
+                />
+              </label>
+            </div>
+            {photos.length ? (
+              <button className="btn btn-ghost" onClick={verifyAge} disabled={busy}>
+                {busy ? <Spinner small /> : 'Проверить возраст по фото'}
               </button>
-            )
-          })}
-        </div>
-        {mine.length === 0 ? <Empty emoji="🎁" title="Нет подарков" sub="Купите подарок в магазине." /> : null}
-        <button className="btn btn-primary" disabled={!recipient || !sendGiftId || busy} onClick={giveGift}>
-          {busy ? <Spinner small /> : 'Подарить'}
-        </button>
+            ) : null}
+            {age ? <p className="hint">Нейросеть оценила возраст: {age}</p> : null}
+
+            <div className="section-row">
+              <span>Задания на день · {earnedToday}/5</span>
+              <span>+25 ✦ за каждое</span>
+            </div>
+            <div className="task-list">
+              {tasks.map((t) => (
+                <div className={doneMap[t.id] ? 'task done' : 'task'} key={t.id}>
+                  <div className="task-main">
+                    <b>{t.subject}</b>
+                    <div className="row-sub">{t.title}</div>
+                  </div>
+                  <button className="btn btn-small" disabled={!!doneMap[t.id]} onClick={() => doTask(t)}>
+                    {doneMap[t.id] ? '✓' : '+25'}
+                  </button>
+                </div>
+              ))}
+            </div>
+            <p className="hint">Максимум 5 заданий в день. Сброс — в 00:00.</p>
+          </>
+        )}
+
+        {tab === 'craft' && (
+          <>
+            <p className="hint">Крафт 1+1: выберите два своих подарка. Комиссия 0%. Результат зависит от суммы цен.</p>
+            <div className="craft-pick">
+              {[craftA, craftB].map((sel, idx) => (
+                <button
+                  key={idx}
+                  className="craft-slot"
+                  onClick={() => {
+                    if (!sel) setCraftA('')
+                  }}
+                >
+                  {sel ? (
+                    <>
+                      <span className="gift-emoji">{giftById(mine.find((g) => g.id === sel)?.giftId)?.emoji}</span>
+                      <small>{giftById(mine.find((g) => g.id === sel)?.giftId)?.name}</small>
+                    </>
+                  ) : (
+                    <span className="craft-plus">+</span>
+                  )}
+                </button>
+              ))}
+            </div>
+            <div className="list list-scroll">
+              {mine.map((g) => {
+                const gift = giftById(g.giftId)
+                if (!gift) return null
+                const picked = craftA === g.id || craftB === g.id
+                return (
+                  <button
+                    className="list-row"
+                    key={g.id}
+                    onClick={() => {
+                      if (picked) {
+                        if (craftA === g.id) setCraftA('')
+                        else setCraftB('')
+                      } else if (!craftA) setCraftA(g.id)
+                      else if (!craftB && craftA !== g.id) setCraftB(g.id)
+                    }}
+                  >
+                    <span className="lr-emoji">{gift.emoji}</span>
+                    <span className="lr-main"><b>{gift.name}</b><small>{gift.price} ✦</small></span>
+                    {picked ? <Icon name="check" size={18} /> : null}
+                  </button>
+                )
+              })}
+            </div>
+            <button className="btn btn-primary" disabled={!craftA || !craftB || busy} onClick={craft}>Скрафтить</button>
+          </>
+        )}
+      </div>
+
+      <Sheet open={!!giveFor} onClose={() => setGiveFor(null)} title={giveFor ? `Подарить «${giveFor.name}»` : ''}>
+        {giveFor ? (
+          <>
+            <div className="give-preview">
+              <span className="gift-emoji big">{giveFor.emoji}</span>
+              <div>
+                <b>{giveFor.name}</b>
+                <div className="row-sub">{giveFor.price} ✦ · у вас {minds} ✦</div>
+              </div>
+            </div>
+            <button className="btn btn-primary" disabled={busy} onClick={() => buy(giveFor)}>
+              Купить себе — {giveFor.price} ✦
+            </button>
+            <label className="field">
+              <span className="field-label">Подарить по @нику</span>
+              <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="username" />
+            </label>
+            {err ? <div className="error">{err}</div> : null}
+            <button className="btn btn-ghost" disabled={busy || !username.trim()} onClick={giveByUsername}>
+              Подарить другу — {giveFor.price} ✦
+            </button>
+          </>
+        ) : null}
       </Sheet>
     </div>
   )

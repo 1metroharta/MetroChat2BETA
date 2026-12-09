@@ -1,115 +1,330 @@
-import { useState } from 'react'
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile } from 'firebase/auth'
+import { useEffect, useMemo, useState } from 'react'
+import {
+  createUserWithEmailAndPassword,
+  deleteUser,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth'
 import { auth } from '../firebase'
-import { createUserDoc, isUsernameFree, claimUsername } from '../api'
+import { useApp } from '../context'
 import { normalizeUsername } from '../lib'
-import { Field, Spinner } from '../ui'
-import { STATUSES } from '../data'
+import { claimUsername, saveProfile, usernameTaken, val } from '../rtdb'
+import { checkTotp } from '../totp'
+import { mailProvider } from '../device'
+import { Spinner } from '../ui'
+
+type Stage = 'hello' | 'signin' | 'signup'
+
+function mapError(err: any) {
+  const code = err?.code || ''
+  const map: Record<string, string> = {
+    'auth/invalid-email': 'Неверный e-mail.',
+    'auth/invalid-credential': 'Неверный e-mail или пароль.',
+    'auth/invalid-login-credentials': 'Неверный e-mail или пароль.',
+    'auth/user-not-found': 'Пользователь не найден.',
+    'auth/wrong-password': 'Неверный пароль.',
+    'auth/email-already-in-use': 'Этот e-mail уже зарегистрирован. Нажмите «Войти».',
+    'auth/weak-password': 'Пароль слишком слабый: нужно 6 символов или больше.',
+    'auth/network-request-failed': 'Нет сети. Проверьте подключение.',
+    'auth/operation-not-allowed': 'В Firebase Console включите вход по Email/Password.',
+    'auth/too-many-requests': 'Слишком много попыток. Подождите минуту.',
+    'auth/missing-email': 'Введите e-mail.',
+  }
+  if (err?.message?.includes('PERMISSION_DENIED'))
+    return 'Realtime Database закрыта правилами. Вставьте новые правила из README.'
+  return map[code] || err?.message || 'Ошибка. Попробуйте ещё раз.'
+}
 
 export default function Auth() {
-  const [mode, setMode] = useState<'login' | 'register'>('login')
+  const { user, profile, logout } = useApp()
+  const [stage, setStage] = useState<Stage>('hello')
   const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [name, setName] = useState('')
-  const [username, setUsername] = useState('')
-  const [status, setStatus] = useState(STATUSES[0].label)
+  const [pass, setPass] = useState('')
+  const [pass2, setPass2] = useState('')
+  const [agree, setAgree] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [info, setInfo] = useState('')
+  const [checking, setChecking] = useState(false)
 
-  const statusObj = STATUSES.find((s) => s.label === status) || STATUSES[0]
+  const pending = !!user && !!profile?.emailPending
+  const provider = useMemo(() => mailProvider(email || profile?.email || ''), [email, profile?.email])
 
-  async function submit(e: React.FormEvent) {
+  async function signUp(e: React.FormEvent) {
+    e.preventDefault()
+    setError('')
+    setInfo('')
+    const mail = email.trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(mail)) return setError('Введите правильный e-mail.')
+    if (pass.length < 8) return setError('Пароль: не меньше 8 символов.')
+    if (pass !== pass2) return setError('Пароли не совпадают.')
+    if (!agree) return setError('Подтвердите согласие с лицензионным соглашением.')
+    setBusy(true)
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, mail, pass)
+      await updateProfile(cred.user, { displayName: mail.split('@')[0] })
+      const base = normalizeUsername(mail.split('@')[0]) || 'user'
+      let uname = base
+      for (let i = 0; i < 40; i++) {
+        if (!(await usernameTaken(uname))) break
+        uname = base + Math.floor(10 + Math.random() * 89)
+      }
+      try {
+        await saveProfile(cred.user.uid, {
+        uid: cred.user.uid,
+        name: mail.split('@')[0],
+        username: uname,
+        email: mail,
+        photoURL: '',
+        status: 'В сети',
+        statusColor: '#10b981',
+        minds: 200,
+        verified: false,
+        onboarded: false,
+          emailPending: true,
+          createdAt: Date.now(),
+        })
+      } catch (e) {
+        // Database is not open yet: remove the half-made account so the user can retry.
+        await deleteUser(cred.user).catch(() => {})
+        throw e
+      }
+      await claimUsername(cred.user.uid, uname).catch(() => {})
+      await sendEmailVerification(cred.user).catch(() => {})
+    } catch (err: any) {
+      setError(mapError(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function signIn(e: React.FormEvent) {
     e.preventDefault()
     setError('')
     setBusy(true)
     try {
-      if (mode === 'login') {
-        await signInWithEmailAndPassword(auth, email.trim(), password)
-      } else {
-        const uname = normalizeUsername(username)
-        if (name.trim().length < 2) throw new Error('Введите имя (не меньше 2 символов).')
-        if (uname.length < 3) throw new Error('Username: не меньше 3 символов, только латиница, цифры и _.')
-        if (password.length < 6) throw new Error('Пароль: не меньше 6 символов.')
-        if (!(await isUsernameFree(uname))) throw new Error('Этот @username уже занят. Выберите другой.')
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password)
-        await updateProfile(cred.user, { displayName: name.trim() })
-        await createUserDoc(cred.user.uid, {
-          name: name.trim(),
-          username: uname,
-          email: email.trim(),
-          status: statusObj.label,
-          statusColor: statusObj.color,
-        })
-        await claimUsername(cred.user.uid, uname)
-      }
+      await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), pass)
     } catch (err: any) {
-      const code = err?.code || ''
-      const map: Record<string, string> = {
-        'auth/invalid-email': 'Неверный e-mail.',
-        'auth/invalid-credential': 'Неверный e-mail или пароль.',
-        'auth/user-not-found': 'Пользователь не найден.',
-        'auth/wrong-password': 'Неверный пароль.',
-        'auth/email-already-in-use': 'Этот e-mail уже зарегистрирован.',
-        'auth/weak-password': 'Слишком слабый пароль.',
-        'auth/network-request-failed': 'Нет сети. Проверьте подключение.',
-        'auth/operation-not-allowed': 'В Firebase включите вход по e-mail и паролю.',
-        'auth/too-many-requests': 'Слишком много попыток. Подождите немного.',
+      setError(mapError(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function resetPassword() {
+    if (!email.trim()) return setError('Сначала введите e-mail.')
+    try {
+      await sendPasswordResetEmail(auth, email.trim())
+      setInfo('Письмо для смены пароля отправлено на ' + email.trim())
+    } catch (err: any) {
+      setError(mapError(err))
+    }
+  }
+
+  async function checkVerified() {
+    setChecking(true)
+    setError('')
+    try {
+      await auth.currentUser?.reload()
+      const u = auth.currentUser
+      if (u?.emailVerified) {
+        await saveProfile(u.uid, { emailPending: false, emailVerified: true })
+      } else {
+        setError('Почта ещё не подтверждена. Откройте письмо и нажмите кнопку в нём.')
       }
-      setError(map[code] || err?.message || 'Ошибка. Попробуйте ещё раз.')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  async function resend() {
+    try {
+      await sendEmailVerification(auth.currentUser!)
+      setInfo('Письмо отправлено снова.')
+    } catch {
+      setError('Не удалось отправить письмо. Подождите немного и попробуйте снова.')
+    }
+  }
+
+  async function skipVerify() {
+    if (!user) return
+    await saveProfile(user.uid, { emailPending: false })
+  }
+
+  /* ---------------- email confirmation screen ---------------- */
+  if (pending) {
+    return (
+      <div className="auth-onboard">
+        <div className="aurora"><i /><i /><i /><i /></div>
+        <div className="onboard-panel">
+          <div className="mail-emoji">{provider.emoji}</div>
+          <h1>Подтвердите почту</h1>
+          <p className="onboard-sub">
+            Мы отправили письмо на <b>{profile?.email}</b>. Откройте его и нажмите кнопку подтверждения.
+          </p>
+          <a className="btn btn-primary" href={provider.url} target="_blank" rel="noreferrer">
+            Перейти в {provider.name}
+          </a>
+          <button className="btn btn-ghost" onClick={checkVerified} disabled={checking}>
+            {checking ? <Spinner small /> : 'Я подтвердил — продолжить'}
+          </button>
+          {error ? <div className="error">{error}</div> : null}
+          {info ? <div className="ok-box">{info}</div> : null}
+          <div className="onboard-links">
+            <button className="link" onClick={resend}>Отправить письмо снова</button>
+            <button className="link" onClick={skipVerify}>Позже</button>
+            <button className="link" onClick={logout}>Другой аккаунт</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  /* ---------------- welcome ---------------- */
+  if (stage === 'hello') {
+    return (
+      <div className="welcome">
+        <div className="aurora"><i /><i /><i /><i /></div>
+        <div className="welcome-inner">
+          <div className="welcome-logo">M</div>
+          <h1 className="welcome-title">Добро пожаловать<br />в MetroChat!</h1>
+          <p className="welcome-sub">Сообщения, группы, каналы и Metro AI. Быстро, красиво и бесплатно.</p>
+          <div className="welcome-actions">
+            <button className="btn btn-primary btn-lg" onClick={() => setStage('signup')}>
+              Зарегистрироваться
+            </button>
+            <button className="btn btn-glass btn-lg" onClick={() => setStage('signin')}>
+              Войти
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="auth-onboard">
+      <div className="aurora"><i /><i /><i /><i /></div>
+      <form className="onboard-panel" onSubmit={stage === 'signup' ? signUp : signIn}>
+        <button type="button" className="auth-back" onClick={() => { setStage('hello'); setError('') }}>
+          ← Назад
+        </button>
+        <h1>{stage === 'signup' ? 'Создать аккаунт' : 'С возвращением'}</h1>
+        <p className="onboard-sub">
+          {stage === 'signup' ? 'Почта и пароль. Дальше — настройка профиля.' : 'Введите почту и пароль от аккаунта.'}
+        </p>
+
+        <label className="field">
+          <span className="field-label">Электронная почта</span>
+          <input
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            placeholder="you@mail.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Пароль</span>
+          <input
+            type="password"
+            autoComplete={stage === 'signup' ? 'new-password' : 'current-password'}
+            placeholder="••••••••"
+            value={pass}
+            onChange={(e) => setPass(e.target.value)}
+          />
+        </label>
+        {stage === 'signup' ? (
+          <>
+            <label className="field">
+              <span className="field-label">Повторите пароль</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="••••••••"
+                value={pass2}
+                onChange={(e) => setPass2(e.target.value)}
+              />
+            </label>
+            <button type="button" className={agree ? 'check on' : 'check'} onClick={() => setAgree(!agree)}>
+              <span className="check-box">{agree ? '✓' : ''}</span>
+              <span>
+                Я согласен с <b>лицензионным соглашением</b> и <b>условиями пользования</b>
+              </span>
+            </button>
+          </>
+        ) : null}
+
+        {error ? <div className="error">{error}</div> : null}
+        {info ? <div className="ok-box">{info}</div> : null}
+
+        <button className="btn btn-primary btn-lg" disabled={busy}>
+          {busy ? <Spinner small /> : stage === 'signup' ? 'Продолжить' : 'Войти'}
+        </button>
+
+        {stage === 'signin' ? (
+          <button type="button" className="link center-link" onClick={resetPassword}>
+            Забыли пароль?
+          </button>
+        ) : null}
+        <p className="hint center-text">MetroChat не продаёт ваши данные. Пароль хранит Firebase.</p>
+      </form>
+    </div>
+  )
+}
+
+/** Asks for the authenticator code when 2FA is on and this device is new. */
+export function TwoFAGate() {
+  const { user, logout } = useApp()
+  const [code, setCode] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    setErr('')
+    setBusy(true)
+    try {
+      const s = await val('secrets/' + user.uid)
+      const secret = s?.twoFASecret || ''
+      const backup: string[] = s?.backupCodes || []
+      const ok = secret ? await checkTotp(secret, code) : false
+      if (ok || backup.includes(code.toUpperCase())) {
+        sessionStorage.setItem('mc_2fa', '1')
+        window.dispatchEvent(new Event('mc:refresh'))
+      } else {
+        setErr('Код не подошёл. Возьмите следующий код в приложении.')
+      }
+    } catch {
+      setErr('Не удалось проверить код. Попробуйте снова.')
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="auth">
-      <div className="auth-hero">
-        <div className="logo">M</div>
-        <h1>MetroChat</h1>
-        <p>Личные сообщения, группы, каналы, боты и подарки в одном месте.</p>
-      </div>
-
-      <form className="auth-card" onSubmit={submit}>
-        <div className="seg">
-          <button type="button" className={mode === 'login' ? 'on' : ''} onClick={() => setMode('login')}>
-            Вход
-          </button>
-          <button type="button" className={mode === 'register' ? 'on' : ''} onClick={() => setMode('register')}>
-            Регистрация
-          </button>
-        </div>
-
-        {mode === 'register' && (
-          <>
-            <Field label="Имя" placeholder="Как вас зовут" value={name} onChange={(e) => setName(e.target.value)} />
-            <Field
-              label="Username"
-              placeholder="nickname"
-              value={username}
-              onChange={(e) => setUsername(normalizeUsername(e.target.value))}
-            />
-            <label className="field">
-              <span className="field-label">Статус</span>
-              <select value={status} onChange={(e) => setStatus(e.target.value)}>
-                {STATUSES.map((s) => (
-                  <option key={s.label} value={s.label}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </>
-        )}
-
-        <Field label="E-mail" type="email" placeholder="you@mail.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <Field label="Пароль" type="password" placeholder="••••••" value={password} onChange={(e) => setPassword(e.target.value)} />
-
-        {error ? <div className="error">{error}</div> : null}
-
-        <button className="btn btn-primary" disabled={busy}>
-          {busy ? <Spinner small /> : mode === 'login' ? 'Войти' : 'Создать аккаунт'}
+    <div className="auth-onboard">
+      <div className="aurora"><i /><i /><i /><i /></div>
+      <form className="onboard-panel" onSubmit={submit}>
+        <div className="mail-emoji">🔐</div>
+        <h1>Двухфакторная защита</h1>
+        <p className="onboard-sub">Введите 6 цифр из приложения-аутентификатора или резервный код.</p>
+        <input
+          className="code-input"
+          inputMode="numeric"
+          autoFocus
+          value={code}
+          onChange={(e) => setCode(e.target.value.toUpperCase().slice(0, 9))}
+          placeholder="000000"
+        />
+        {err ? <div className="error">{err}</div> : null}
+        <button className="btn btn-primary btn-lg" disabled={busy || code.length < 6}>
+          {busy ? <Spinner small /> : 'Подтвердить'}
         </button>
-        <p className="hint">MetroChat не продаёт ваши данные. Пароль хранит Firebase.</p>
+        <button type="button" className="link center-link" onClick={logout}>Выйти</button>
       </form>
     </div>
   )

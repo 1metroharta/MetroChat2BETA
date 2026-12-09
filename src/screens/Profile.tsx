@@ -1,16 +1,35 @@
 import { useEffect, useState } from 'react'
-import { collection, doc, onSnapshot, query, updateDoc, where } from 'firebase/firestore'
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage'
-import { db, storage } from '../firebase'
 import { useApp } from '../context'
+import { subscribeProfile, saveProfile, sub, claimUsername, usernameTaken } from '../rtdb'
 import { STATUSES, giftById } from '../data'
-import { Avatar, Badge, Icon, Sheet, StatusDot, Spinner } from '../ui'
+import { Avatar, Badge, Icon, Sheet, StatusDot, Spinner, useToast } from '../ui'
 import { normalizeUsername } from '../lib'
+
+function compress(file: File, size = 320): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => {
+      const s = Math.min(img.width, img.height)
+      const c = document.createElement('canvas')
+      c.width = size
+      c.height = size
+      c.getContext('2d')!.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size)
+      URL.revokeObjectURL(url)
+      resolve(c.toDataURL('image/jpeg', 0.82))
+    }
+    img.onerror = () => reject(new Error('Не удалось открыть фото'))
+    img.src = url
+  })
+}
 
 export default function Profile({ back, push }: { back: () => void; push: (r: any) => void }) {
   const { user, profile } = useApp()
+  const toast = useToast()
   const [sheet, setSheet] = useState(false)
   const [name, setName] = useState('')
+  const [bio, setBio] = useState('')
+  const [username, setUsername] = useState('')
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -19,42 +38,37 @@ export default function Profile({ back, push }: { back: () => void; push: (r: an
   useEffect(() => {
     if (!profile) return
     setName(profile.name || '')
+    setBio(profile.bio || '')
+    setUsername(profile.username || '')
     setStatus(profile.status || '')
-  }, [profile?.name, profile?.status])
+  }, [profile?.name, profile?.status, profile?.bio, profile?.username])
 
   useEffect(() => {
     if (!user) return
-    const un = onSnapshot(query(collection(db, 'gifts'), where('owner', '==', user.uid)), (s) =>
-      setGifts(s.docs.map((d) => d.data()))
-    )
-    return un
-  }, [user])
-
-  async function uploadPhoto(file: File) {
-    setBusy(true)
-    setErr('')
-    try {
-      const r = ref(storage, `avatars/${user.uid}_${Date.now()}`)
-      await uploadBytes(r, file)
-      const url = await getDownloadURL(r)
-      await updateDoc(doc(db, 'users', user.uid), { photoURL: url })
-    } catch (e: any) {
-      setErr('Не удалось загрузить фото. Проверьте правила Storage и включите Storage в Firebase.')
-    } finally {
-      setBusy(false)
-    }
-  }
+    return sub('gifts', (v) => {
+      const list = Object.values(v || {}) as any[]
+      setGifts(list.filter((g) => g.owner === user.uid || g.to === user.uid))
+    })
+  }, [user?.uid])
 
   async function save() {
     setBusy(true)
     setErr('')
     try {
       const st = STATUSES.find((s) => s.label === status) || STATUSES[0]
-      await updateDoc(doc(db, 'users', user.uid), {
+      const uname = normalizeUsername(username.replace(/^@/, ''))
+      if (uname && uname !== profile.username) {
+        if (await usernameTaken(uname)) throw new Error('Этот @username уже занят.')
+        await claimUsername(user.uid, uname)
+      }
+      await saveProfile(user.uid, {
         name: name.trim() || profile.name,
+        bio: bio.trim(),
+        username: uname || profile.username,
         status: st.label,
         statusColor: st.color,
       })
+      toast('Профиль сохранён')
       setSheet(false)
     } catch (e: any) {
       setErr(e.message || 'Не удалось сохранить.')
@@ -63,7 +77,7 @@ export default function Profile({ back, push }: { back: () => void; push: (r: an
     }
   }
 
-  const statusColor = profile?.statusColor || '#2ecc71'
+  const statusColor = profile?.statusColor || '#10b981'
 
   return (
     <div className="screen sub-screen">
@@ -80,13 +94,14 @@ export default function Profile({ back, push }: { back: () => void; push: (r: an
             <Avatar name={profile?.name} src={profile?.photoURL} size={92} />
             <div className="profile-name">
               {profile?.name} {profile?.verified ? <span className="verified big">✓</span> : null}
-              <span className="status-pill inline"><StatusDot color={statusColor} />{profile?.status}</span>
             </div>
             <div className="profile-username">@{profile?.username}</div>
+            {profile?.bio ? <div className="profile-bio">{profile.bio}</div> : null}
+            <div className="status-pill"><StatusDot color={statusColor} />{profile?.status}</div>
             <div className="profile-chips">
               <Badge tone="violet">✦ {profile?.minds ?? 0} умов</Badge>
               <Badge tone="pink">🎁 {gifts.length} подарков</Badge>
-              {profile?.ageVerified ? <Badge tone="green">возраст: {profile.ageVerified.age}</Badge> : null}
+              {profile?.birthday ? <Badge tone="green">🎂 день рождения</Badge> : null}
             </div>
             <button className="btn btn-primary" onClick={() => setSheet(true)}>Редактировать профиль</button>
           </div>
@@ -114,14 +129,16 @@ export default function Profile({ back, push }: { back: () => void; push: (r: an
           </div>
         )}
 
-        <div className="row row-danger" onClick={() => push({ name: 'verify' })}>
-          <span className="row-emoji">✅</span>
-          <div className="row-main">
-            <div className="row-title">Верификация</div>
-            <div className="row-sub">{profile?.verified ? 'Профиль подтверждён' : 'Подать заявку'}</div>
-          </div>
+        <button className="list-row" onClick={() => push({ name: 'verify' })}>
+          <span className="lr-emoji">✅</span>
+          <span className="lr-main"><b>Верификация</b><small>{profile?.verified ? 'Профиль подтверждён' : 'Подать заявку'}</small></span>
           <span className="chev">›</span>
-        </div>
+        </button>
+        <button className="list-row" onClick={() => push({ name: 'settings' })}>
+          <span className="lr-emoji">⚙️</span>
+          <span className="lr-main"><b>Настройки</b><small>Оформление, безопасность</small></span>
+          <span className="chev">›</span>
+        </button>
       </div>
 
       <Sheet open={sheet} onClose={() => setSheet(false)} title="Профиль">
@@ -129,12 +146,34 @@ export default function Profile({ back, push }: { back: () => void; push: (r: an
           <Avatar name={profile?.name} src={profile?.photoURL} size={76} />
           <label className="btn btn-ghost btn-small">
             {busy ? <Spinner small /> : 'Сменить фото'}
-            <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && uploadPhoto(e.target.files[0])} hidden />
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={async (e) => {
+                const f = e.target.files?.[0]
+                if (!f) return
+                try {
+                  await saveProfile(user.uid, { photoURL: await compress(f) })
+                  toast('Фото обновлено')
+                } catch {
+                  toast('Не удалось загрузить фото')
+                }
+              }}
+            />
           </label>
         </div>
         <label className="field">
           <span className="field-label">Имя</span>
           <input value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label className="field">
+          <span className="field-label">Никнейм</span>
+          <input value={username} onChange={(e) => setUsername(normalizeUsername(e.target.value))} />
+        </label>
+        <label className="field">
+          <span className="field-label">О себе</span>
+          <input value={bio} onChange={(e) => setBio(e.target.value)} maxLength={80} />
         </label>
         <div className="field-label">Статус</div>
         <div className="status-grid">
