@@ -1,9 +1,9 @@
-/* Device approval: a new device asks, an already trusted device shows two digits. */
-import { pushAt, removeAt, sub, updateAt, sessionId } from './rtdb'
+/* Device approval: a new device asks, an already trusted device shows two digits.
+   One fixed path per account, so both sides can read it with the current rules. */
+import { removeAt, setAt, sub, updateAt, sessionId } from './rtdb'
 import { deviceInfo } from './device'
 
 export type Approval = {
-  id: string
   uid: string
   name: string
   device: string
@@ -13,12 +13,15 @@ export type Approval = {
   status: 'pending' | 'approved' | 'denied'
   code?: string
   createdAt: number
+  approvedAt?: number
 }
 
-/** Creates a pending request from this (new) device. Returns its id. */
+const path = (uid: string) => 'approvals/u_' + uid
+
+/** The new device asks for access. */
 export async function createApproval(uid: string, name: string) {
   const d = deviceInfo()
-  return pushAt('approvals', {
+  await setAt(path(uid), {
     uid,
     name,
     device: d.device,
@@ -31,28 +34,17 @@ export async function createApproval(uid: string, name: string) {
   })
 }
 
-export const subscribeApproval = (id: string, cb: (v: any) => void) => sub('approvals/' + id, cb)
+export const subscribeApproval = (uid: string, cb: (v: Approval | null) => void) =>
+  sub(path(uid), cb as (v: any) => void)
 
-export const setApprovalCode = (id: string, code: string) =>
-  updateAt('approvals/' + id, { code })
+/** The trusted device writes the two digits it shows on screen. */
+export const setApprovalCode = (uid: string, code: string) => updateAt(path(uid), { code })
 
-export const approveApproval = (id: string, uid: string, name: string) =>
-  updateAt('approvals/' + id, { status: 'approved', approvedUid: uid, approvedName: name, approvedAt: Date.now() })
+export const approveApproval = (uid: string, approverUid: string, name: string) =>
+  updateAt(path(uid), { status: 'approved', approvedUid: approverUid, approvedName: name, approvedAt: Date.now() })
 
-export const denyApproval = (id: string) => updateAt('approvals/' + id, { status: 'denied' })
+export const denyApproval = (uid: string) => updateAt(path(uid), { status: 'denied' })
 
-export const closeApproval = (id: string) => removeAt('approvals/' + id).catch(() => {})
-
-/** All fresh pending requests for one account. */
-export function subscribePending(uid: string, cb: (list: Approval[]) => void) {
-  return sub('approvals', (v) => {
-    const list = Object.entries(v || {}).map(([id, x]: any) => ({ id, ...x })) as Approval[]
-    cb(
-      list
-        .filter((r) => r.uid === uid && r.status === 'pending' && Date.now() - (r.createdAt || 0) < 10 * 60000)
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-    )
-  })
-}
+export const closeApproval = (uid: string) => removeAt(path(uid)).catch(() => {})
 
 export const twoDigits = () => String(10 + Math.floor(Math.random() * 90))

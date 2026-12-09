@@ -283,32 +283,20 @@ export function TwoFAGate() {
   const [code, setCode] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
-  const [reqId, setReqId] = useState('')
   const [remote, setRemote] = useState<any>(null)
   const [pin, setPin] = useState('')
 
   /* Ask a device that is already signed in to show two digits. */
   useEffect(() => {
     if (!user) return
-    let alive = true
-    let created = ''
-    createApproval(user.uid, profile?.name || 'Я')
-      .then((id) => {
-        created = id
-        if (alive) setReqId(id)
-        else closeApproval(id)
-      })
-      .catch(() => {})
+    const uid = user.uid
+    createApproval(uid, profile?.name || 'Я').catch(() => {})
+    const off = subscribeApproval(uid, setRemote)
     return () => {
-      alive = false
-      if (created) closeApproval(created)
+      off()
+      closeApproval(uid)
     }
   }, [user?.uid])
-
-  useEffect(() => {
-    if (!reqId) return
-    return subscribeApproval(reqId, setRemote)
-  }, [reqId])
 
   function enter() {
     sessionStorage.setItem('mc_2fa', '1')
@@ -316,21 +304,23 @@ export function TwoFAGate() {
   }
 
   useEffect(() => {
+    if (!user) return
     if (remote?.status === 'approved') {
       enter()
-      closeApproval(reqId)
+      closeApproval(user.uid)
     }
     if (remote?.status === 'denied') setErr('Вход отклонили на другом устройстве.')
   }, [remote?.status])
 
   async function submitPin() {
     setErr('')
+    if (!user) return
     if (pin.length !== 2) return setErr('Введите две цифры.')
     if (!remote) return setErr('Нет связи. Проверьте интернет.')
     if (!remote.code) return setErr('На другом устройстве окно ещё не открылось. Подождите немного.')
     if (pin === String(remote.code)) {
       setBusy(true)
-      await approveApproval(reqId, user.uid, profile?.name || 'Я').catch(() => {})
+      await approveApproval(user.uid, user.uid, profile?.name || 'Я').catch(() => {})
       setBusy(false)
     } else {
       setErr('Цифры не совпали. Посмотрите на другом устройстве.')

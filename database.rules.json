@@ -115,6 +115,7 @@
     },
 
     "approvals": {
+      ".read": "auth != null",
       "$code": {
         ".read": "auth != null",
         ".write": "auth != null"

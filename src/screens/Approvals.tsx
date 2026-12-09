@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { closeApproval, denyApproval, setApprovalCode, subscribeApproval, subscribePending, twoDigits } from '../approvals'
+import { closeApproval, denyApproval, setApprovalCode, subscribeApproval, twoDigits } from '../approvals'
+import { sessionId } from '../rtdb'
 import { useToast } from '../ui'
 
 /** Runs on a trusted device: shows two digits when a new device wants in. */
@@ -7,48 +8,44 @@ export function ApprovalWatcher({ me }: { me: any }) {
   const toast = useToast()
   const [req, setReq] = useState<any>(null)
   const [done, setDone] = useState(false)
-  const active = useRef(false)
+  const given = useRef('')
+  const timer = useRef<any>(null)
 
   useEffect(() => {
     if (!me?.uid) return
-    return subscribePending(me.uid, (list) => {
-      if (active.current) return
-      const next = list[0]
-      if (!next) return
-      active.current = true
-      const code = next.code || twoDigits()
-      setReq({ ...next, code })
-      if (!next.code) setApprovalCode(next.id, code).catch(() => {})
-    })
-  }, [me?.uid])
-
-  // Watch the request we show, to catch the answer from the new device.
-  useEffect(() => {
-    if (!req?.id) return
-    const id = req.id
-    return subscribeApproval(id, (v) => {
-      if (!v) {
-        active.current = false
+    return subscribeApproval(me.uid, (v: any) => {
+      // Ignore the request made by this very device.
+      if (!v || v.byDevice === sessionId()) {
+        if (!done) setReq(null)
+        return
+      }
+      if (v.status === 'denied') {
         setReq(null)
         return
       }
       if (v.status === 'approved') {
+        setReq(v)
         setDone(true)
-        setTimeout(() => {
-          closeApproval(id)
-          active.current = false
-          setDone(false)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(() => {
+          closeApproval(me.uid)
           setReq(null)
+          setDone(false)
         }, 2200)
+        return
       }
-      if (v.status === 'denied') {
-        closeApproval(id)
-        active.current = false
-        setReq(null)
-        toast('Вход с нового устройства отклонён')
+      // Pending: show the digits once.
+      setReq(v)
+      if (!v.code && given.current !== String(v.createdAt)) {
+        given.current = String(v.createdAt)
+        const code = twoDigits()
+        setApprovalCode(me.uid, code).catch(() => {})
+        setReq({ ...v, code })
       }
     })
-  }, [req?.id])
+  }, [me?.uid, done])
+
+  useEffect(() => () => clearTimeout(timer.current), [])
 
   if (!req) return null
 
@@ -77,9 +74,8 @@ export function ApprovalWatcher({ me }: { me: any }) {
             <button
               className="btn btn-ghost"
               onClick={async () => {
-                await denyApproval(req.id).catch(() => {})
-                closeApproval(req.id)
-                active.current = false
+                await denyApproval(me.uid).catch(() => {})
+                closeApproval(me.uid)
                 setReq(null)
                 toast('Вход отклонён')
               }}
