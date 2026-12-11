@@ -1,0 +1,45 @@
+name: Unpack Metro Chat source
+
+on:
+  push:
+    paths:
+      - 'metro-chat-c1.3.0-upload.zip'
+      - 'metro-chat-c1.3.0-source.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find archive
+        id: find
+        run: |
+          FILE=$(ls metro-chat-c1.3.0-*.zip 2>/dev/null | head -n 1)
+          if [ -z "$FILE" ]; then
+            echo "No Metro Chat archive found in the repository root."
+            exit 1
+          fi
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Unpack archive
+        run: unzip -o "${{ steps.find.outputs.file }}" -d .
+
+      - name: Commit unpacked files
+        run: |
+          git config user.name "Metro Bot"
+          git config user.email "bot@metro.chat"
+          git rm --cached "${{ steps.find.outputs.file }}" >/dev/null 2>&1 || true
+          rm -f "${{ steps.find.outputs.file }}"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+          git commit -m "Unpack Metro Chat c1.3.0 source"
+          git push
